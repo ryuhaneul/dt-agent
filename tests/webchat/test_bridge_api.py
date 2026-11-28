@@ -3441,6 +3441,28 @@ async def test_selector_sync_welcome_prompt_answered_and_callback_auth(conversat
     assert resolve_welcome_callback("w:1")
 
 
+@pytest.mark.parametrize("data", ["w:1", "sf!"])
+async def test_prompt_selector_rejects_queued_web_turn_before_claim(conversation, data):
+    h = conversation
+    h.bot.bot_instance = SimpleNamespace(edit_message_text=AsyncMock())
+    entry = await h.runtime.history.append(
+        h.key, Entry("bot", "web", "Choose"), buttons=[[{"text": "Go", "callback_data": data}]]
+    )
+    await h.runtime.history.bind_telegram_message("-123.7", entry.id, 42, html_text="Choose")
+    async with h.pool.get(h.key.lock_key):
+        queued = await post_message(h, text="Waiting turn")
+        assert queued.status == 202
+        response = await h.client.post(
+            f"{_PREFIX}/topics/-123.7/callbacks",
+            json={"entry_id": entry.id, "data": data, "revision": 0},
+            headers=headers(),
+        )
+        assert response.status == 409
+        assert await response.json() == {"error": "web_turn_running"}
+        assert not await h.runtime.history.is_answered("-123.7", entry.id)
+        h.bot.bot_instance.edit_message_text.assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     ("namespace", "module", "function"),
     [

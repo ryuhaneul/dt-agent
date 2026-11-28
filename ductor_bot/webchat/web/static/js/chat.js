@@ -119,14 +119,15 @@ async function chooseButton(entryId, value, kind) {
   const topic = getTopic();
   if (!active || !topic || topic.read_only) return;
   const state = history(topic.tid), entry = state.entries.get(entryId);
-  if (!entry || entry.role === 'user' || typeof entry.answered === 'string' || state.choices.has(entryId)
-      || !entry.buttons?.some((row, rowIndex) => row.some((button, buttonIndex) =>
-        entry.button_kinds?.[rowIndex]?.[buttonIndex] === kind
-        && (kind === 'selector' ? button.callback_data : button.text) === value))) return;
+  if (!entry || entry.role === 'user' || typeof entry.answered === 'string' || state.choices.has(entryId)) return;
+  const selector = kind === 'selector';
+  const button = entry.buttons?.flatMap((row, rowIndex) => row.filter((button, buttonIndex) =>
+    entry.button_kinds?.[rowIndex]?.[buttonIndex] === kind
+    && (selector ? button.callback_data : button.text) === value))[0];
+  if (!button) return;
   const generation = epoch;
   state.choices.set(entryId, value); updateEntries(topic.tid, [entryId]);
   try {
-    const selector = kind === 'selector';
     const result = await api(`/topics/${encodeURIComponent(topic.tid)}/${selector ? 'callbacks' : 'buttons'}`, {
       method: 'POST', body: selector
         ? { entry_id: entryId, data: value, revision: entry.selector_revision ?? 0 }
@@ -136,7 +137,14 @@ async function chooseButton(entryId, value, kind) {
     mergeButtonMeta(state, entryId, kind === 'selector' ? result : { answered: result.answered });
     mergeHistory(state, [state.entries.get(entryId)]);
     if (result.secret && getTopic()?.tid === topic.tid) secretDialog.show(result, topic.tid);
-    if (result.turn_id && !turns.has(result.turn_id)) turns.set(result.turn_id, { id: result.turn_id, tid: topic.tid, phase: 'queued', text: '' });
+    if (result.turn_id) {
+      const turn = turns.get(result.turn_id) || { id: result.turn_id, tid: topic.tid, phase: 'queued', text: '' };
+      if (!selector && !button.callback_data.startsWith('ns:')) {
+        turn.userText ??= button.callback_data;
+        turn.received ??= new Date().toISOString();
+      }
+      turns.set(turn.id, turn);
+    }
   } catch (error) {
     if (!active || generation !== epoch) return;
     if (['already_answered', 'stale_selector'].includes(error.code)) {
