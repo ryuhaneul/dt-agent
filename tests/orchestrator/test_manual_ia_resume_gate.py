@@ -452,6 +452,35 @@ async def test_ungated_background_named_session_stores_before_delivery(
     assert _named_session_states(orch, session) == (expected, expected)
 
 
+async def test_background_named_session_stores_once_when_delivery_is_cancelled(
+    orch: Orchestrator,
+) -> None:
+    session = orch.named_sessions.create(
+        CHAT, "claude", "opus", "initial", key=SessionKey.for_transport("mx", CHAT, 5)
+    )
+    orch.named_sessions.update_after_response(CHAT, session.name, "initial-id")
+    bg = orch._observers.background
+    assert bg is not None
+    delivery_started = asyncio.Event()
+    hold_delivery = asyncio.Event()
+
+    async def on_result(result: BackgroundResult) -> None:
+        if result.status == "ok":
+            delivery_started.set()
+            await hold_delivery.wait()
+
+    bg.set_result_handler(on_result)
+    orch.submit_named_followup_bg(CHAT, session.name, "background", 1, None)
+    expected = ("idle", "sid-background", 2)
+    try:
+        await asyncio.wait_for(delivery_started.wait(), 5)
+        assert _named_session_states(orch, session) == (expected, expected)
+    finally:
+        await bg.cancel_all(CHAT)
+
+    assert _named_session_states(orch, session) == (expected, expected)
+
+
 @pytest.mark.parametrize("outcome", ["aborted", "error:cli"])
 async def test_ungated_background_named_session_stores_terminal_failure(
     orch: Orchestrator, outcome: str
