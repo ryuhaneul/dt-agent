@@ -243,6 +243,8 @@ class NamedSessionRegistry:
         self._path = path
         self._lock = asyncio.Lock()
         self._sessions: dict[tuple[int, str], NamedSession] = {}
+        # In-memory ownership of running records. Replacing a record invalidates its token.
+        self._running_turns: dict[tuple[int, str], object] = {}
         self._recovered_running: dict[tuple[int, str], NamedSession] = {}
         # Hook for sessions that must not be evicted (e.g. with queued inter-agent requests).
         self.is_protected: Callable[[int, str], bool] | None = None
@@ -324,7 +326,9 @@ class NamedSessionRegistry:
             transport=session_key.transport,
             topic_id=session_key.topic_id,
         )
-        self._sessions[(chat_id, name)] = session
+        entry_key = (chat_id, name)
+        self._running_turns.pop(entry_key, None)
+        self._sessions[entry_key] = session
         self._persist()
         logger.info(
             "Named session created name=%s chat=%d provider=%s",
@@ -397,7 +401,9 @@ class NamedSessionRegistry:
         """
         if session.name.startswith(("ia-", "ia.")):
             self._evict_oldest_interagent(session.chat_id)
-        self._sessions[(session.chat_id, session.name)] = session
+        entry_key = (session.chat_id, session.name)
+        self._running_turns.pop(entry_key, None)
+        self._sessions[entry_key] = session
         self._persist()
 
     def _evict_oldest_interagent(self, chat_id: int) -> None:
@@ -417,7 +423,9 @@ class NamedSessionRegistry:
         if overflow <= 0:
             return
         for victim in idle[:overflow]:
-            del self._sessions[(victim.chat_id, victim.name)]
+            entry_key = (victim.chat_id, victim.name)
+            self._running_turns.pop(entry_key, None)
+            del self._sessions[entry_key]
             logger.info("Evicted idle inter-agent session %s (cap)", victim.name)
 
     def mark_running(
@@ -428,11 +436,14 @@ class NamedSessionRegistry:
         *,
         transport: str | None = None,
         topic_id: int | None = None,
-    ) -> None:
-        """Mark a session as running and store the prompt for recovery."""
-        ns = self._sessions.get((chat_id, name))
+    ) -> object | None:
+        """Mark a session as running, persist its prompt, and return its ownership token."""
+        entry_key = (chat_id, name)
+        ns = self._sessions.get(entry_key)
         if ns is None:
-            return
+            return None
+        owner = object()
+        self._running_turns[entry_key] = owner
         ns.status = "running"
         ns.last_prompt = prompt[:4000]
         if transport:
@@ -440,13 +451,24 @@ class NamedSessionRegistry:
         if topic_id is not None:
             ns.topic_id = topic_id
         self._persist()
+        return owner
 
-    def mark_idle_if_running(self, chat_id: int, name: str) -> None:
-        """Persist the idle state if the session is still running."""
-        ns = self._sessions.get((chat_id, name))
-        if ns is not None and ns.status == "running":
-            ns.status = "idle"
+    def mark_idle_if_running(self, chat_id: int, name: str, owner: object | None) -> None:
+        """Settle a running record still owned by the turn that marked it."""
+        entry_key = (chat_id, name)
+        if owner is None or self._running_turns.get(entry_key) is not owner:
+            return
+        del self._running_turns[entry_key]
+        ns = self._sessions.get(entry_key)
+        if ns is None or ns.status != "running":
+            return
+        ns.status = "idle"
+        try:
             self._persist()
+        except OSError as exc:
+            logger.warning(
+                "Could not persist idle named session %s (chat=%d): %s", name, chat_id, exc
+            )
 
     def pop_recovered_running(
         self, chat_id: int | None = None, *, transport: str | None = None

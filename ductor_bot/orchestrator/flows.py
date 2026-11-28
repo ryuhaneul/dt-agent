@@ -1011,7 +1011,7 @@ async def _named_flow_turn(
         return auth_warning
 
     tag = f"**[{session_name} | {ns.provider}]**\n"
-    orch._named_sessions.mark_running(
+    running_owner = orch._named_sessions.mark_running(
         key.chat_id,
         session_name,
         text,
@@ -1069,7 +1069,7 @@ async def _named_flow_turn(
         )
         return OrchestratorResult(text=f"{tag}{response.result}")
     finally:
-        orch._named_sessions.mark_idle_if_running(key.chat_id, session_name)
+        orch._named_sessions.mark_idle_if_running(key.chat_id, session_name, running_owner)
 
 
 async def named_session_streaming(  # noqa: PLR0913
@@ -1110,7 +1110,7 @@ async def _named_streaming_turn(  # noqa: PLR0913
 
     cb = cbs or StreamingCallbacks()
     tag = f"**[{session_name} | {ns.provider}]**\n"
-    orch._named_sessions.mark_running(
+    running_owner = orch._named_sessions.mark_running(
         key.chat_id,
         session_name,
         text,
@@ -1188,7 +1188,7 @@ async def _named_streaming_turn(  # noqa: PLR0913
         )
         return OrchestratorResult(text=f"{tag}{response.result}")
     finally:
-        orch._named_sessions.mark_idle_if_running(key.chat_id, session_name)
+        orch._named_sessions.mark_idle_if_running(key.chat_id, session_name, running_owner)
 
 
 # ---------------------------------------------------------------------------

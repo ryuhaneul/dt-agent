@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import DEFAULT, AsyncMock, MagicMock, Mock
 
 import pytest
 
 from ductor_bot.cli.types import AgentResponse
+from ductor_bot.infra.json_store import atomic_json_save
 from ductor_bot.orchestrator.core import Orchestrator
 from ductor_bot.orchestrator.flows import (
     _finish_normal,
@@ -845,6 +847,144 @@ async def test_named_session_late_aborted_reply_preserves_ended(orch: Orchestrat
     assert result.text == ""
     assert ns.status == "ended"
     assert json.loads(orch.paths.named_sessions_path.read_text(encoding="utf-8"))["sessions"] == []
+
+
+@pytest.mark.parametrize("cancel", [False, True], ids=["cli-error", "cancelled"])
+async def test_older_named_turn_preserves_newer_running_turn(
+    orch: Orchestrator, monkeypatch: pytest.MonkeyPatch, cancel: bool
+) -> None:
+    ns = orch._named_sessions.create(1, "claude", "opus", "Setup")
+    orch._named_sessions.update_after_response(1, ns.name, "sess-named")
+    auth_started = [asyncio.Event(), asyncio.Event()]
+    auth_release = [asyncio.Event(), asyncio.Event()]
+    cli_started = [asyncio.Event(), asyncio.Event()]
+    cli_release = [asyncio.Event(), asyncio.Event()]
+    auth_events = iter(zip(auth_started, auth_release, strict=True))
+
+    async def wait_for_auth(*_args):
+        started, release = next(auth_events)
+        started.set()
+        await release.wait()
+
+    async def execute(request):
+        index = request.topic_id - 1
+        cli_started[index].set()
+        await cli_release[index].wait()
+        return _mock_response(is_error=index == 0)
+
+    monkeypatch.setattr("ductor_bot.orchestrator.flows._user_auth_warning", wait_for_auth)
+    orch._cli_service.execute.side_effect = execute
+    first = asyncio.create_task(
+        named_session_flow(orch, SessionKey(chat_id=1, topic_id=1), ns.name, "First")
+    )
+    await asyncio.wait_for(auth_started[0].wait(), timeout=2)
+    second = asyncio.create_task(
+        named_session_flow(orch, SessionKey(chat_id=1, topic_id=2), ns.name, "Second")
+    )
+    await asyncio.wait_for(auth_started[1].wait(), timeout=2)
+    for release, started in zip(auth_release, cli_started, strict=True):
+        release.set()
+        await asyncio.wait_for(started.wait(), timeout=2)
+
+    if cancel:
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+    else:
+        cli_release[0].set()
+        await asyncio.wait_for(first, timeout=2)
+    path = orch.paths.named_sessions_path
+    status_during_second = ns.status
+    (saved_during_second,) = json.loads(path.read_text(encoding="utf-8"))["sessions"]
+    recovered = NamedSessionRegistry(path).pop_recovered_running()
+    cli_release[1].set()
+    await asyncio.wait_for(second, timeout=2)
+
+    assert status_during_second == "running"
+    assert saved_during_second["status"] == "running"
+    assert [(session.name, session.last_prompt) for session in recovered] == [(ns.name, "Second")]
+    assert ns.status == "idle"
+    (saved,) = json.loads(path.read_text(encoding="utf-8"))["sessions"]
+    assert saved["status"] == "idle"
+    assert not NamedSessionRegistry(path).pop_recovered_running()
+
+
+async def test_late_named_turn_preserves_replacement_record(
+    orch: Orchestrator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = orch._named_sessions
+    original = registry.create(1, "claude", "opus", "Setup")
+    registry.update_after_response(1, original.name, "sess-named")
+    cli_started, cli_release = asyncio.Event(), asyncio.Event()
+
+    async def late_reply(_request):
+        cli_started.set()
+        await cli_release.wait()
+        return _mock_response(is_error=True)
+
+    orch._cli_service.execute.side_effect = late_reply
+    task = asyncio.create_task(
+        named_session_flow(orch, SessionKey(chat_id=1), original.name, "Old turn")
+    )
+    await asyncio.wait_for(cli_started.wait(), timeout=2)
+    assert registry.end_session(1, original.name)
+    monkeypatch.setattr("ductor_bot.session.named.generate_name", lambda _active: original.name)
+    replacement = registry.create(1, "claude", "opus", "New session")
+    path = orch.paths.named_sessions_path
+    saved_replacement = path.read_bytes()
+
+    cli_release.set()
+    await asyncio.wait_for(task, timeout=2)
+    assert original.status == "ended"
+    assert registry.get(1, original.name) is replacement
+    assert replacement.status == "running"
+    assert path.read_bytes() == saved_replacement
+    assert [session.name for session in NamedSessionRegistry(path).pop_recovered_running()] == [
+        replacement.name
+    ]
+
+
+@pytest.mark.parametrize("cancel", [False, True], ids=["cli-error", "cancelled"])
+async def test_named_turn_cleanup_write_failure_preserves_result(
+    orch: Orchestrator,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    cancel: bool,
+) -> None:
+    ns = orch._named_sessions.create(1, "claude", "opus", "Setup")
+    orch._named_sessions.update_after_response(1, ns.name, "sess-named")
+    save = Mock(wraps=atomic_json_save, side_effect=[DEFAULT, OSError(errno.ENOSPC, "Disk full")])
+    monkeypatch.setattr("ductor_bot.session.named.atomic_json_save", save)
+    key = SessionKey(chat_id=1)
+
+    if cancel:
+        cli_started, cli_release = asyncio.Event(), asyncio.Event()
+
+        async def wait_for_reply(_request):
+            cli_started.set()
+            await cli_release.wait()
+
+        orch._cli_service.execute.side_effect = wait_for_reply
+        task = asyncio.create_task(named_session_flow(orch, key, ns.name, "Follow up"))
+        await asyncio.wait_for(cli_started.wait(), timeout=2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        orch._cli_service.execute.return_value = _mock_response(
+            is_error=True, result="Rate limited"
+        )
+        result = await named_session_flow(orch, key, ns.name, "Follow up")
+        assert "Rate limited" in result.text
+
+    assert save.call_count == 2
+    assert ns.status == "idle"
+    assert any(
+        record.levelname == "WARNING"
+        and ns.name in record.message
+        and "Disk full" in record.message
+        for record in caplog.records
+    )
 
 
 async def test_named_session_flow_uses_ns_process_label(orch: Orchestrator) -> None:
