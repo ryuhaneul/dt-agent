@@ -838,6 +838,85 @@ async function check(browser, width, height, theme) {
       await widget.waitFor({ state: 'hidden' });
       assert.equal(await page.locator('#telegramBadge').isVisible(), true);
     }
+    if (theme === 'light' && [1280, 768, 375].includes(width)) {
+      const fiveHour = { cooldown_until: cooldown, cooldown_limit_type: 'five_hour', cooldown_estimated: false };
+      const weekly = { cooldown_until: futureCooldown, cooldown_limit_type: 'seven_day', cooldown_estimated: false };
+      const unknown = { cooldown_until: cooldown, cooldown_limit_type: null, cooldown_estimated: true };
+      const model = { model: 'model-a', until: futureCooldown, limit_type: 'seven_day_overage_included', estimated: false };
+      const defaultModel = { model: '', until: cooldown, limit_type: null, estimated: true };
+      const secondModel = { ...model, model: 'model-b' };
+      const rows = [
+        ['model', null, [model], fiveHour, []],
+        ['weekly', null, [], weekly, []],
+        ['unknown', null, [], unknown, []],
+        ['multi', fiveHour, [defaultModel, model], null, [model, secondModel]],
+      ];
+      const sampleUsage = usage(0.32, cooldown, 0.41, futureCooldown);
+      const time = (seconds, dated) => new Intl.DateTimeFormat('ko', {
+        timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+        ...(dated ? { month: 'numeric', day: 'numeric' } : {}),
+      }).format(new Date(seconds * 1000));
+      const resume = (estimated, seconds) => strings[estimated ? 'slots.resume_about' : 'slots.resume_at']
+        .replace('{time}', time(seconds, seconds === futureCooldown));
+      const detail = (scope, kind, type, estimated, seconds) => ({
+        text: [scope, strings[`slots.limit_${kind}`], resume(estimated, seconds)].join(' · '),
+        title: type,
+      });
+      const full = {
+        model: detail(strings['slots.scope_slot'], 'five_hour', 'five_hour', false, cooldown),
+        weekly: detail(strings['slots.scope_slot'], 'seven_day', 'seven_day', false, futureCooldown),
+        unknown: detail(strings['slots.scope_slot'], 'unknown', null, true, cooldown),
+      };
+      const modelDetail = detail('model-a', 'model', model.limit_type, false, futureCooldown);
+      const expected = {
+        model: [[modelDetail], [full.model]],
+        weekly: [[], [full.weekly]],
+        unknown: [[], [full.unknown]],
+        multi: [
+          [full.model, detail(strings['slots.default_model'], 'unknown', null, true, cooldown), modelDetail],
+          [modelDetail, { ...modelDetail, text: modelDetail.text.replace('model-a', 'model-b') }],
+        ],
+      };
+      for (const [scenario, firstFull, firstModels, secondFull, secondModels] of rows) {
+        state = { next: 'claude-a', slots: [
+          { ...slot('claude-a', 'oauth', firstFull ? 'cooldown' : 'ok', null, sampleUsage),
+            ...firstFull, model_cooldowns: firstModels },
+          { ...slot('claude-b', 'oauth', secondFull ? 'cooldown' : 'ok', null, sampleUsage),
+            ...secondFull, model_cooldowns: secondModels },
+        ] };
+        await page.goto(origin);
+        await chip.waitFor();
+        await (width <= 1180 ? more : chip).click();
+        await popover.waitFor();
+
+        for (const [index, account] of state.slots.entries()) {
+          const row = list.locator(`[data-slot="${account.name}"]`);
+          const items = row.locator('.slot-cooldowns li');
+          assert.deepEqual(await items.evaluateAll(elements => elements.map(item => ({
+            text: item.textContent, title: item.getAttribute('title'),
+          }))), expected[scenario][index], `${width}px ${scenario}, slot ${index + 1}`);
+          if (expected[scenario][index].length) {
+            assert.equal(await row.locator('.slot-windows + ul.slot-cooldowns + .slot-captured').count(), 1);
+          }
+
+          const accountChip = widget.locator(`[data-slot-toggle="${account.name}"]`);
+          const modelLabel = accountChip.locator('.slot-model-label');
+          if (account.cooldown_until !== null) {
+            assert.equal(await accountChip.getAttribute('data-status'), 'cooldown');
+            assert.equal(await modelLabel.count(), 0);
+            assert.equal(await accountChip.locator('.slot-label').textContent(), resume(false, account.cooldown_until));
+          } else if (account.model_cooldowns.length) {
+            assert.equal(await accountChip.getAttribute('data-status'), 'ok');
+            const label = scenario === 'model'
+              ? strings['slots.model_resting'].replace('{model}', 'model-a')
+              : strings['slots.models_resting'].replace('{n}', '2');
+            assert.equal(await modelLabel.textContent(), label);
+          }
+        }
+        await shot(`cooldown-${scenario}`);
+      }
+      console.log(`Claude cooldown details at ${width}px: model, weekly, unknown, multi passed.`);
+    }
     assert.deepEqual(errors, []);
   } finally {
     await context.close();

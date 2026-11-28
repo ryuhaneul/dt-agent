@@ -151,6 +151,9 @@ def _claude_slot_rows(home: Path, accounts: list[str]) -> list[dict[str, object]
                 "kind": kind,
                 "state": state,
                 "cooldown_until": slot["cooldown_until"],
+                "cooldown_limit_type": slot["cooldown_limit_type"],
+                "cooldown_estimated": slot["cooldown_estimated"],
+                "model_cooldowns": slot["model_cooldowns"],
                 "usage": {
                     "captured_at": usage.captured_at,
                     "windows": {

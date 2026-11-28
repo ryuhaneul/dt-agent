@@ -652,6 +652,9 @@ dialog::backdrop{background:rgba(0,0,0,.45);backdrop-filter:blur(2px)}
 .slot-window .slot-percent,.slot-reset{text-align:right}
 .slot-window .slot-percent{color:var(--fg);font-weight:600}
 .slot-reset{font-size:.68rem}
+.slot-model-label,.slot-cooldowns{color:var(--warn)}
+.slot-cooldowns{margin-top:6px;padding:0;list-style:none;font-size:.74rem;line-height:1.5}
+.slot-cooldowns li+li{margin-top:3px}
 .slot-captured{margin-top:6px}
 @media(width > 1180px){
   .bar:has(.claude-slots:not([hidden])) > :is(.logo,.stat),

@@ -242,6 +242,44 @@ async def test_state_next_uses_orchestrator_model(bridge, limited_model, expecte
     assert (await response.json())["claude"]["next"] == expected
 
 
+@pytest.mark.parametrize("slot_wide", [False, True])
+async def test_state_exposes_cooldown_reasons_and_model_scope(bridge, slot_wide):
+    from ductor_bot.cli.claude_accounts import CooldownReason, SlotCooldownReasons
+
+    client, _, _, paths = bridge
+    name = "claude-a"
+    until = time.time() + 3600
+    write_state_accounts(paths, [name])
+    write_slot_credentials(paths.ductor_home, name)
+    SlotRegistry(state_file_path(paths.ductor_home)).save(
+        SlotSnapshot(
+            cooldowns={name: until} if slot_wide else {},
+            model_cooldowns={name: {"model-a": until}},
+            cooldown_reasons={
+                name: SlotCooldownReasons(
+                    slot=CooldownReason("seven_day", True) if slot_wide else None,
+                    models={"model-a": CooldownReason("seven_day_overage_included")},
+                )
+            },
+        )
+    )
+
+    response = await client.get(f"{_PREFIX}/state", headers=headers())
+    assert response.status == 200
+    [row] = (await response.json())["claude"]["slots"]
+    assert row["state"] == ("cooldown" if slot_wide else "ok")
+    assert row["cooldown_limit_type"] == ("seven_day" if slot_wide else None)
+    assert row["cooldown_estimated"] is slot_wide
+    assert row["model_cooldowns"] == [
+        {
+            "model": "model-a",
+            "until": until,
+            "limit_type": "seven_day_overage_included",
+            "estimated": False,
+        }
+    ]
+
+
 async def test_state_reports_slots_in_priority_order_with_stored_usage(bridge):
     client, _, _, paths = bridge
     home = paths.ductor_home
@@ -282,6 +320,9 @@ async def test_state_reports_slots_in_priority_order_with_stored_usage(bridge):
                 "kind": "oauth",
                 "state": "ok",
                 "cooldown_until": None,
+                "cooldown_limit_type": None,
+                "cooldown_estimated": False,
+                "model_cooldowns": [],
                 "usage": {
                     "captured_at": captured,
                     "windows": {
@@ -295,6 +336,9 @@ async def test_state_reports_slots_in_priority_order_with_stored_usage(bridge):
                 "kind": "oauth",
                 "state": "cooldown",
                 "cooldown_until": cooldown,
+                "cooldown_limit_type": None,
+                "cooldown_estimated": False,
+                "model_cooldowns": [],
                 "usage": None,
             },
             {
@@ -302,6 +346,9 @@ async def test_state_reports_slots_in_priority_order_with_stored_usage(bridge):
                 "kind": "api_key",
                 "state": "ok",
                 "cooldown_until": None,
+                "cooldown_limit_type": None,
+                "cooldown_estimated": False,
+                "model_cooldowns": [],
                 "usage": None,
             },
         ],
