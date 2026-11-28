@@ -745,7 +745,8 @@ class TestSendStreaming:
         proc.stderr = stderr_mock
 
         with patch("ductor_bot.cli.executor.asyncio") as mock_asyncio:
-            mock_asyncio.timeout = asyncio.timeout
+            mock_asyncio.get_running_loop = asyncio.get_running_loop
+            mock_asyncio.timeout_at = asyncio.timeout_at
             mock_asyncio.subprocess = asyncio.subprocess
             mock_asyncio.create_subprocess_exec = AsyncMock(return_value=proc)
             mock_asyncio.create_task = asyncio.ensure_future

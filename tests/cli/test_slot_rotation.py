@@ -1170,16 +1170,16 @@ async def test_stream_handles_child_after_leader_exits(deletion_home, monkeypatc
     stream = cli.send_streaming("fixture", timeout_seconds=2 if mode == "timeout" else 10)
     reader = None
     loop = asyncio.get_running_loop()
-    timeout_ready = loop.create_future()
+    timer = None
     initialized = asyncio.Event()
-    real_timeout = asyncio.timeout
+    real_timeout_at = asyncio.timeout_at
 
-    def controlled_timeout(seconds):
-        if asyncio.current_task() is reader and seconds == 2:
-            timer = real_timeout(None)
-            timeout_ready.set_result(timer)
+    def controlled_timeout_at(deadline):
+        nonlocal timer
+        if asyncio.current_task() is reader:
+            timer = real_timeout_at(None)
             return timer
-        return real_timeout(seconds)
+        return real_timeout_at(deadline)
 
     async def consume_timeout():
         await anext(stream)
@@ -1191,7 +1191,7 @@ async def test_stream_handles_child_after_leader_exits(deletion_home, monkeypatc
 
     try:
         if mode == "timeout":
-            monkeypatch.setattr(asyncio, "timeout", controlled_timeout)
+            monkeypatch.setattr(asyncio, "timeout_at", controlled_timeout_at)
             reader = asyncio.create_task(consume_timeout())
             await asyncio.wait_for(initialized.wait(), 5)
         else:
@@ -1220,7 +1220,7 @@ async def test_stream_handles_child_after_leader_exits(deletion_home, monkeypatc
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(reader, 5)
         else:
-            timer = await asyncio.wait_for(timeout_ready, 5)
+            assert timer is not None
             timer.reschedule(loop.time())
             result = await asyncio.wait_for(reader, 5)
             assert result.is_error and result.result.startswith("__TIMEOUT__")

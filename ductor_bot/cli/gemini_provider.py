@@ -401,26 +401,33 @@ async def _stream_events_plain(
     timeout_seconds: float,
     is_aborted: Callable[[], bool],
 ) -> AsyncGenerator[StreamEvent, None]:
-    """Read stream output with a fixed timeout (legacy behavior)."""
+    """Read stream output with a fixed deadline."""
     assert process.stdout is not None
-    async with asyncio.timeout(timeout_seconds):
-        while True:
-            if is_aborted():
-                logger.info("Gemini streaming aborted by user")
-                return
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_seconds
+    while True:
+        if is_aborted():
+            logger.info("Gemini streaming aborted by user")
+            return
 
+        if loop.time() >= deadline:
+            raise TimeoutError
+        async with asyncio.timeout_at(deadline):
             line_bytes = await process.stdout.readline()
-            if not line_bytes:
-                return
+        if not line_bytes:
+            return
 
-            line = line_bytes.decode(errors="replace").rstrip()
-            if not line:
-                continue
+        line = line_bytes.decode(errors="replace").rstrip()
+        if not line:
+            continue
 
-            logger.debug("Gemini raw line: %.200s", line)
-            for event in parse_gemini_stream_line(line):
-                state.track(event)
-                yield event
+        logger.debug("Gemini raw line: %.200s", line)
+        for event in parse_gemini_stream_line(line):
+            state.track(event)
+            yield event
+            # Count consumer time without cancelling the consumer.
+            if loop.time() >= deadline:
+                raise TimeoutError
 
 
 async def _stream_events_with_controller(
@@ -434,34 +441,41 @@ async def _stream_events_with_controller(
     assert process.stdout is not None
     timeout_controller.begin()
     warning_task = timeout_controller.start_warning_loop()
-    timeout_secs = timeout_controller.timeout_seconds
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_controller.timeout_seconds
+
+    def check_deadline(error: TimeoutError | None = None) -> None:
+        nonlocal deadline
+        if error is None and loop.time() < deadline:
+            return
+        if not timeout_controller.try_extend():
+            raise error if error is not None else TimeoutError()
+        deadline = loop.time() + timeout_controller.activity_extension_seconds
+
     try:
-        while True:
+        while not is_aborted():
+            check_deadline()
             try:
-                async with asyncio.timeout(timeout_secs):
-                    while True:
-                        if is_aborted():
-                            logger.info("Gemini streaming aborted by user")
-                            return
+                async with asyncio.timeout_at(deadline):
+                    line_bytes = await process.stdout.readline()
+            except TimeoutError as error:
+                check_deadline(error)
+                continue
 
-                        line_bytes = await process.stdout.readline()
-                        if not line_bytes:
-                            return
-                        timeout_controller.record_activity()
+            if not line_bytes:
+                return
+            timeout_controller.record_activity()
 
-                        line = line_bytes.decode(errors="replace").rstrip()
-                        if not line:
-                            continue
+            line = line_bytes.decode(errors="replace").rstrip()
+            if not line:
+                continue
 
-                        logger.debug("Gemini raw line: %.200s", line)
-                        for event in parse_gemini_stream_line(line):
-                            state.track(event)
-                            yield event
-            except TimeoutError:
-                if timeout_controller.try_extend():
-                    timeout_secs = timeout_controller.activity_extension_seconds
-                    continue
-                raise
+            logger.debug("Gemini raw line: %.200s", line)
+            for event in parse_gemini_stream_line(line):
+                state.track(event)
+                yield event
+                check_deadline()
+        logger.info("Gemini streaming aborted by user")
     finally:
         if warning_task and not warning_task.done():
             warning_task.cancel()

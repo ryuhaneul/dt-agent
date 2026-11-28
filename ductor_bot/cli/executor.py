@@ -399,7 +399,7 @@ async def _stream_with_timeout(
 
     When ``spec.timeout_controller`` is set, the controller manages deadline
     extensions triggered by output activity and fires warning callbacks.
-    Otherwise a plain ``asyncio.timeout`` is used (backward-compatible).
+    Otherwise the stream has a fixed deadline.
     """
     if spec.timeout_controller:
         async for event in _stream_with_controller(
@@ -407,17 +407,24 @@ async def _stream_with_timeout(
         ):
             yield event
     else:
-        async with asyncio.timeout(spec.timeout_seconds):
-            while True:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + spec.timeout_seconds if spec.timeout_seconds is not None else None
+        while True:
+            if deadline is not None and loop.time() >= deadline:
+                raise TimeoutError
+            async with asyncio.timeout_at(deadline):
                 line_bytes = await process.stdout.readline()  # type: ignore[union-attr]
                 if not line_bytes:
-                    break
-                line = line_bytes.decode(errors="replace").rstrip()
-                logger.debug("Stream line: %s", line[:120])
-                async for event in line_handler(line):
-                    yield event
-            if stderr_drain is not None:
-                await asyncio.shield(stderr_drain)
+                    if stderr_drain is not None:
+                        await asyncio.shield(stderr_drain)
+                    return
+            line = line_bytes.decode(errors="replace").rstrip()
+            logger.debug("Stream line: %s", line[:120])
+            async for event in line_handler(line):
+                yield event
+                # Count consumer time without cancelling the consumer.
+                if deadline is not None and loop.time() >= deadline:
+                    raise TimeoutError
 
 
 async def _stream_with_controller(
@@ -429,36 +436,43 @@ async def _stream_with_controller(
 ) -> AsyncGenerator[StreamEvent, None]:
     """Streaming read loop managed by a :class:`TimeoutController`.
 
-    Uses ``asyncio.timeout`` with a retry-on-extend pattern:  when the timeout
-    fires but the controller grants an extension (recent activity + budget),
-    a new timeout context is entered to continue reading.
+    Apply the same deadline to each read until the controller extends it.
     """
     tc.begin()
     warning_task = tc.start_warning_loop()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + tc.timeout_seconds
+    stdout_finished = False
+
+    def check_deadline(error: TimeoutError | None = None) -> None:
+        nonlocal deadline
+        if error is None and loop.time() < deadline:
+            return
+        if stdout_finished or not tc.try_extend():
+            raise error if error is not None else TimeoutError()
+        deadline = loop.time() + tc.activity_extension_seconds
 
     try:
-        timeout_secs = tc.timeout_seconds
-        stdout_finished = False
         while True:
+            check_deadline()
             try:
-                async with asyncio.timeout(timeout_secs):
-                    while True:
-                        line_bytes = await process.stdout.readline()  # type: ignore[union-attr]
-                        if not line_bytes:
-                            stdout_finished = True
-                            if stderr_drain is not None:
-                                await asyncio.shield(stderr_drain)
-                            return
-                        tc.record_activity()
-                        line = line_bytes.decode(errors="replace").rstrip()
-                        logger.debug("Stream line: %s", line[:120])
-                        async for event in line_handler(line):
-                            yield event
-            except TimeoutError:
-                if not stdout_finished and tc.try_extend():
-                    timeout_secs = tc.activity_extension_seconds
-                    continue
-                raise
+                async with asyncio.timeout_at(deadline):
+                    line_bytes = await process.stdout.readline()  # type: ignore[union-attr]
+                    if not line_bytes:
+                        stdout_finished = True
+                        if stderr_drain is not None:
+                            await asyncio.shield(stderr_drain)
+                        return
+            except TimeoutError as error:
+                check_deadline(error)
+                continue
+
+            tc.record_activity()
+            line = line_bytes.decode(errors="replace").rstrip()
+            logger.debug("Stream line: %s", line[:120])
+            async for event in line_handler(line):
+                yield event
+                check_deadline()
     finally:
         if warning_task and not warning_task.done():
             warning_task.cancel()

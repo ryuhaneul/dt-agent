@@ -3,22 +3,36 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator
-from unittest.mock import AsyncMock, MagicMock
+import json
+import sys
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import aclosing, suppress
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from ductor_bot.cli import executor, gemini_provider
+from ductor_bot.cli.base import CLIConfig
+from ductor_bot.cli.claude_provider import ClaudeCodeCLI
 from ductor_bot.cli.executor import (
     SubprocessSpec,
     _stream_with_controller,
     _stream_with_timeout,
+    run_streaming_subprocess,
 )
-from ductor_bot.cli.stream_events import StreamEvent
+from ductor_bot.cli.process_registry import ProcessRegistry
+from ductor_bot.cli.service import CLIService, CLIServiceConfig
+from ductor_bot.cli.stream_events import AssistantTextDelta, ResultEvent, StreamEvent
 from ductor_bot.cli.timeout_controller import (
     TimeoutConfig,
     TimeoutController,
     TimeoutWarning,
 )
+from ductor_bot.cli.types import AgentRequest
+from ductor_bot.config import ModelRegistry
+from ductor_bot.infra.process_tree import force_kill_process_tree
 
 
 def _make_stdout(lines: list[bytes], delay: float = 0.0) -> AsyncMock:
@@ -247,3 +261,220 @@ def test_effective_limit_includes_the_controllers_extensions() -> None:
     assert _effective_limit(plain) == 3600.0
     assert _effective_limit(managed) == 600.0 + 3 * 120.0
     assert _effective_limit(fixed) == 600.0
+
+
+@pytest.fixture
+async def expire_during_callback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Callable[[], Awaitable[None]]:
+    loop = asyncio.get_running_loop()
+    real_time = loop.time
+    now = real_time()
+    watchdog = now + 5
+    # Keep phases deterministic, with a real-time escape for stalled tests.
+    monkeypatch.setattr(loop, "time", lambda: now + max(0.0, real_time() - watchdog))
+
+    async def expire() -> None:
+        nonlocal now
+        resumed = asyncio.Event()
+        loop.call_later(1, resumed.set)
+        now += 2
+        await resumed.wait()
+
+    return expire
+
+
+@pytest.fixture
+async def stream_children(
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncGenerator[list[asyncio.subprocess.Process], None]:
+    children: list[asyncio.subprocess.Process] = []
+    create_subprocess = asyncio.create_subprocess_exec
+
+    async def track_child(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
+        process = await create_subprocess(*args, **kwargs)
+        children.append(process)
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", track_child)
+    monkeypatch.setattr(executor, "force_kill_process_tree", force_kill_process_tree)
+    try:
+        yield children
+    finally:
+        for process in children:
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+                await process.wait()
+
+
+@pytest.mark.parametrize("managed", [False, True], ids=["plain", "controller"])
+@pytest.mark.parametrize("terminate_on_close", [False, True], ids=["no-group", "group"])
+async def test_stream_timeout_during_event_handling(
+    tmp_path: Path,
+    stream_children: list[asyncio.subprocess.Process],
+    expire_during_callback: Callable[[], Awaitable[None]],
+    managed: bool,
+    terminate_on_close: bool,
+) -> None:
+    registry = ProcessRegistry()
+    config = CLIConfig(ductor_home=tmp_path, chat_id=1, process_registry=registry)
+    controller = (
+        TimeoutController(TimeoutConfig(timeout_seconds=1, extend_on_activity=False))
+        if managed
+        else None
+    )
+    spec = SubprocessSpec(
+        exec_cmd=[
+            sys.executable,
+            "-c",
+            "import threading; print('first\\nsecond', flush=True); threading.Event().wait()",
+        ],
+        use_cwd=None,
+        prompt="",
+        timeout_seconds=None if managed else 1,
+        timeout_controller=controller,
+        terminate_on_close=terminate_on_close,
+    )
+
+    async with (
+        asyncio.timeout(5),
+        aclosing(run_streaming_subprocess(config, spec, _line_handler)) as stream,
+    ):
+        first = await anext(stream)
+        assert first.subtype == "first"
+        assert registry.has_active(1)
+        await expire_during_callback()
+        events = [event async for event in stream]
+
+    (result,) = events
+    assert isinstance(result, ResultEvent)
+    assert result.is_error
+    assert result.result == (
+        "__TIMEOUT__0" if managed and not terminate_on_close else "__TIMEOUT__1"
+    )
+    (process,) = stream_children
+    assert process.returncode is not None
+    assert 1 not in registry._processes
+
+
+async def test_stream_extends_timeout_during_event_handling(
+    expire_during_callback: Callable[[], Awaitable[None]],
+) -> None:
+    controller = TimeoutController(
+        TimeoutConfig(timeout_seconds=1, activity_extension=10, max_extensions=1)
+    )
+    process = _make_process([b"first\n", b"second\n", b"third\n"])
+
+    with patch.object(controller, "try_extend", wraps=controller.try_extend) as try_extend:
+        async with aclosing(_stream_with_controller(process, controller, _line_handler)) as stream:
+            first = await anext(stream)
+            await expire_during_callback()
+            remaining = [event.subtype async for event in stream]
+
+    assert first.subtype == "first"
+    assert remaining == ["second", "third"]
+    try_extend.assert_called_once_with()
+    assert controller._extensions_used == 1
+
+
+async def test_cli_service_timeout_during_text_callback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stream_children: list[asyncio.subprocess.Process],
+    expire_during_callback: Callable[[], Awaitable[None]],
+) -> None:
+    fake_cli = tmp_path / "fake-claude"
+    text_line = json.dumps(
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "first"}]}}
+    )
+    fake_cli.write_text(
+        f"#!{sys.executable}\n"
+        f"import threading; print({text_line!r}, flush=True); threading.Event().wait()\n"
+    )
+    fake_cli.chmod(0o700)
+    monkeypatch.setattr(ClaudeCodeCLI, "_find_cli", staticmethod(lambda: str(fake_cli)))
+    registry = ProcessRegistry()
+    service = CLIService(
+        config=CLIServiceConfig(
+            working_dir=str(tmp_path),
+            ductor_home=str(tmp_path),
+            provider="claude",
+            default_model="opus",
+            max_turns=None,
+            max_budget_usd=None,
+            permission_mode="bypassPermissions",
+        ),
+        models=ModelRegistry(),
+        available_providers=frozenset({"claude"}),
+        process_registry=registry,
+    )
+    seen: list[str] = []
+
+    async def on_text_delta(text: str) -> None:
+        assert registry.has_active(1)
+        await expire_during_callback()
+        seen.append(text)
+
+    async with asyncio.timeout(5):
+        response = await service.execute_streaming(
+            AgentRequest(prompt="test", chat_id=1, timeout_seconds=1),
+            on_text_delta=on_text_delta,
+        )
+
+    assert seen == ["first"]
+    assert response.timed_out
+    assert response.is_error
+    assert not registry.has_active(1)
+    (process,) = stream_children
+    assert process.returncode is not None
+
+
+@pytest.mark.parametrize("managed", [False, True], ids=["plain", "controller"])
+async def test_gemini_timeout_during_event_handling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    expire_during_callback: Callable[[], Awaitable[None]],
+    managed: bool,
+) -> None:
+    line = json.dumps(
+        {
+            "type": "message",
+            "role": "model",
+            "content": [
+                {"type": "text", "text": "first"},
+                {"type": "text", "text": "second"},
+            ],
+        },
+    )
+    process = _make_process([line.encode() + b"\n"])
+    process.stdin = None
+    process.wait = AsyncMock()
+    registry = ProcessRegistry()
+    monkeypatch.setattr(gemini_provider, "find_gemini_cli", lambda: "fake-gemini")
+    monkeypatch.setattr(gemini_provider, "find_gemini_cli_js", lambda: None)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+    cli = gemini_provider.GeminiCLI(
+        CLIConfig(provider="gemini", ductor_home=tmp_path, chat_id=1, process_registry=registry)
+    )
+    controller = (
+        TimeoutController(TimeoutConfig(timeout_seconds=1, extend_on_activity=False))
+        if managed
+        else None
+    )
+
+    async with aclosing(
+        cli.send_streaming("test", timeout_seconds=1, timeout_controller=controller)
+    ) as stream:
+        first = await anext(stream)
+        assert isinstance(first, AssistantTextDelta)
+        assert first.text == "first"
+        await expire_during_callback()
+        events = [event async for event in stream]
+
+    (result,) = events
+    assert isinstance(result, ResultEvent)
+    assert result.result == "Timeout"
+    assert result.is_error
+    process.wait.assert_awaited_once()
+    assert 1 not in registry._processes

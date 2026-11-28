@@ -1162,17 +1162,17 @@ if trigger.exists():
 
     loop = asyncio.get_running_loop()
     reader = asyncio.create_task(consume())
-    timeout_ready = loop.create_future()
+    timer = None
     stderr_waiting = asyncio.Event()
-    real_timeout = asyncio.timeout
+    real_timeout_at = asyncio.timeout_at
     real_shield = asyncio.shield
 
-    def controlled_timeout(seconds):
-        if asyncio.current_task() is reader and seconds == 1:
-            timer = real_timeout(None)
-            timeout_ready.set_result(timer)
+    def controlled_timeout_at(deadline):
+        nonlocal timer
+        if asyncio.current_task() is reader:
+            timer = real_timeout_at(None)
             return timer
-        return real_timeout(seconds)
+        return real_timeout_at(deadline)
 
     def observe_stderr_wait(future):
         if asyncio.current_task() is reader:
@@ -1183,7 +1183,7 @@ if trigger.exists():
     # if the controller would otherwise extend the deadline on activity.
     wait_for_stderr = sent_result or (mode == "managed-timeout" and output == "stderr")
     if mode != "cancel":
-        monkeypatch.setattr(asyncio, "timeout", controlled_timeout)
+        monkeypatch.setattr(asyncio, "timeout_at", controlled_timeout_at)
         if wait_for_stderr:
             monkeypatch.setattr(asyncio, "shield", observe_stderr_wait)
 
@@ -1207,9 +1207,9 @@ if trigger.exists():
             with pytest.raises(asyncio.CancelledError):
                 await reader
         else:
-            timer = await asyncio.wait_for(timeout_ready, 5)
             if wait_for_stderr:
                 await asyncio.wait_for(stderr_waiting.wait(), 5)
+            assert timer is not None
             timer.reschedule(loop.time())
             done, _ = await asyncio.wait({reader}, timeout=1.25)
             assert reader in done, "timeout waited for a detached writer"
