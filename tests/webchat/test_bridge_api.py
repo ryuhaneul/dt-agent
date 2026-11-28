@@ -3442,25 +3442,58 @@ async def test_selector_sync_welcome_prompt_answered_and_callback_auth(conversat
 
 
 @pytest.mark.parametrize("data", ["w:1", "sf!"])
-async def test_prompt_selector_rejects_queued_web_turn_before_claim(conversation, data):
+async def test_prompt_selector_queues_while_web_turn_is_running(conversation, data):
+    from ductor_bot.i18n import t
+
     h = conversation
     h.bot.bot_instance = SimpleNamespace(edit_message_text=AsyncMock())
     entry = await h.runtime.history.append(
         h.key, Entry("bot", "web", "Choose"), buttons=[[{"text": "Go", "callback_data": data}]]
     )
     await h.runtime.history.bind_telegram_message("-123.7", entry.id, 42, html_text="Choose")
-    async with h.pool.get(h.key.lock_key):
-        queued = await post_message(h, text="Waiting turn")
-        assert queued.status == 202
-        response = await h.client.post(
-            f"{_PREFIX}/topics/-123.7/callbacks",
-            json={"entry_id": entry.id, "data": data, "revision": 0},
-            headers=headers(),
+    prompt = (
+        t("welcome.prompt_know")
+        if data == "w:1"
+        else t("file_browser.file_request_prompt", dir=h.paths.ductor_home.resolve())
+    )
+    entered, release = asyncio.Event(), asyncio.Event()
+    handle = h.bot._orch.handle_message_streaming.side_effect
+
+    async def hold_first_turn(key, text, **callbacks):
+        if text == "active":
+            entered.set()
+            await release.wait()
+        return await handle(key, text, **callbacks)
+
+    h.bot._orch.handle_message_streaming.side_effect = hold_first_turn
+    async with h.client.ws_connect(f"{_PREFIX}/events", headers=headers()) as ws:
+        try:
+            active = (await (await post_message(h, text="active")).json())["turn_id"]
+            await asyncio.wait_for(entered.wait(), 3)
+            response = await h.client.post(
+                f"{_PREFIX}/topics/-123.7/callbacks",
+                json={"entry_id": entry.id, "data": data, "revision": 0},
+                headers=headers(),
+            )
+            assert response.status == 202
+            result = await response.json()
+            queued = result["turn_id"]
+            assert result["answered"] == "Go"
+            assert (await h.runtime.history.metadata("-123.7"))[entry.id]["answered"] == "Go"
+            h.bot.bot_instance.edit_message_text.assert_awaited_once()
+            topic = (await (await h.client.get(f"{_PREFIX}/topics", headers=headers())).json())[
+                "topics"
+            ][0]
+            assert [(turn["turn_id"], turn["phase"], turn["text"]) for turn in topic["turns"]] == [
+                (active, "started", "active"),
+                (queued, "queued", prompt),
+            ]
+        finally:
+            release.set()
+        await receive_until(
+            ws, lambda event: event.get("turn_id") == queued and event.get("phase") == "done"
         )
-        assert response.status == 409
-        assert await response.json() == {"error": "web_turn_running"}
-        assert not await h.runtime.history.is_answered("-123.7", entry.id)
-        h.bot.bot_instance.edit_message_text.assert_not_awaited()
+    assert [call[1] for call in h.calls] == ["active", prompt]
 
 
 @pytest.mark.parametrize(
