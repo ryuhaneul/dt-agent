@@ -383,6 +383,50 @@ class TestOnRestart:
         sentinel_kwargs = mock_sentinel.call_args
         assert sentinel_kwargs[0][0] == 77
 
+    @pytest.mark.parametrize("write_fails", [False, True], ids=["success", "failure"])
+    async def test_restart_marks_shutdown_only_when_stopping(
+        self, tmp_path: Path, write_fails: bool
+    ) -> None:
+        from ductor_bot.infra.restart import (
+            EXIT_RESTART,
+            register_restart_hook,
+            unregister_restart_hook,
+        )
+        from ductor_bot.orchestrator.core import Orchestrator
+        from ductor_bot.orchestrator.lifecycle import begin_shutdown
+        from ductor_bot.workspace.paths import DuctorPaths
+
+        tg, _ = _make_tg_bot()
+        orch = Orchestrator(tg._config, DuctorPaths(tmp_path))
+        tg._orchestrator = orch
+        original_exit_code = tg._exit_code
+
+        async def send(*_args: object) -> None:
+            assert not orch.inflight_tracker.shutting_down
+
+        async def stop() -> None:
+            assert orch.inflight_tracker.shutting_down
+            assert tg._exit_code == EXIT_RESTART
+            assert tg._stop_requested
+
+        tg._send_command_response = AsyncMock(side_effect=send)
+        tg._dp.stop_polling = AsyncMock(side_effect=stop)
+        register_restart_hook(tmp_path, lambda: begin_shutdown(orch))
+        try:
+            message = _make_message(chat_id=77)
+            if write_fails:
+                (tmp_path / "restart-sentinel.json").mkdir()
+                with pytest.raises(IsADirectoryError):
+                    await tg._on_restart(message)
+                assert not orch.inflight_tracker.shutting_down
+                assert tg._exit_code == original_exit_code
+                tg._dp.stop_polling.assert_not_awaited()
+            else:
+                await tg._on_restart(message)
+                tg._dp.stop_polling.assert_awaited_once()
+        finally:
+            unregister_restart_hook(tmp_path)
+
 
 # ---------------------------------------------------------------------------
 # _on_message

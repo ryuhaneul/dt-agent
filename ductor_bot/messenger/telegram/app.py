@@ -1490,6 +1490,8 @@ class TelegramBot:
         await handle_command(self._orch, self._bot, message)
 
     async def _on_restart(self, message: Message) -> None:
+        from ductor_bot.orchestrator.lifecycle import begin_shutdown
+
         if self._config.group_mention_only and not self._is_addressed(message):
             return
         text = await prepare_restart_response(message.chat.id, self._orch.paths)
@@ -1498,6 +1500,7 @@ class TelegramBot:
             text,
             SendRichOpts(reply_to_message_id=message.message_id, thread_id=get_thread_id(message)),
         )
+        begin_shutdown(self._orch)
         self._exit_code = EXIT_RESTART
         self._stop_requested = True
         await self._dp.stop_polling()

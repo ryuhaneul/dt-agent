@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
 
 
 class TestRestartSentinel:
@@ -19,6 +22,29 @@ class TestRestartSentinel:
         assert data["chat_id"] == 42
         assert data["message"] == "Done."
         assert "timestamp" in data
+
+    @pytest.mark.parametrize("write_fails", [False, True], ids=["success", "failure"])
+    def test_write_does_not_call_restart_hook(self, tmp_path: Path, write_fails: bool) -> None:
+        from ductor_bot.infra.restart import (
+            register_restart_hook,
+            unregister_restart_hook,
+            write_restart_sentinel,
+        )
+
+        sentinel = tmp_path / "restart-sentinel.json"
+        hook = Mock()
+        register_restart_hook(tmp_path, hook)
+        try:
+            if write_fails:
+                sentinel.mkdir()
+                with pytest.raises(IsADirectoryError):
+                    write_restart_sentinel(chat_id=42, sentinel_path=sentinel)
+            else:
+                write_restart_sentinel(chat_id=42, sentinel_path=sentinel)
+                assert sentinel.is_file()
+            hook.assert_not_called()
+        finally:
+            unregister_restart_hook(tmp_path)
 
     def test_consume_returns_data_and_deletes(self, tmp_path: Path) -> None:
         from ductor_bot.infra.restart import (
@@ -64,6 +90,31 @@ class TestRestartMarker:
         marker = tmp_path / "restart-requested"
         write_restart_marker(marker_path=marker)
         assert marker.exists()
+
+    @pytest.mark.parametrize("write_fails", [False, True], ids=["success", "failure"])
+    def test_write_calls_hook_only_after_marker_exists(
+        self, tmp_path: Path, write_fails: bool
+    ) -> None:
+        from ductor_bot.infra.restart import (
+            register_restart_hook,
+            unregister_restart_hook,
+            write_restart_marker,
+        )
+
+        marker = tmp_path / "restart-requested"
+        marker_exists_at_hook = []
+        register_restart_hook(tmp_path, lambda: marker_exists_at_hook.append(marker.is_file()))
+        try:
+            if write_fails:
+                marker.mkdir()
+                with pytest.raises(IsADirectoryError):
+                    write_restart_marker(marker_path=marker)
+                assert marker_exists_at_hook == []
+            else:
+                write_restart_marker(marker_path=marker)
+                assert marker_exists_at_hook == [True]
+        finally:
+            unregister_restart_hook(tmp_path)
 
     def test_consume_returns_true_and_deletes(self, tmp_path: Path) -> None:
         from ductor_bot.infra.restart import (

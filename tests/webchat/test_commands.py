@@ -21,9 +21,16 @@ from ductor_bot.cli.auth import AuthResult, AuthStatus
 from ductor_bot.cli.codex_usage import CodexUsage
 from ductor_bot.i18n import LANGUAGES, t
 from ductor_bot.i18n.loader import TranslationStore
+from ductor_bot.infra.restart import (
+    register_restart_hook,
+    unregister_restart_hook,
+    write_restart_marker,
+    write_restart_sentinel,
+)
 from ductor_bot.messenger.telegram import abort, middleware
 from ductor_bot.messenger.telegram.secret_input import SecretInput
 from ductor_bot.orchestrator.core import Orchestrator
+from ductor_bot.orchestrator.lifecycle import begin_shutdown
 from ductor_bot.orchestrator.registry import CommandRegistry
 from ductor_bot.orchestrator.selectors.models import Button, ButtonGrid
 from ductor_bot.session.key import SessionKey
@@ -431,6 +438,23 @@ async def test_restart_prepares_sentinel_and_requests_existing_marker(commands, 
         marker_path=commands.orch.paths.ductor_home / "restart-requested"
     )
     assert "Restarting" in result["text"]
+
+
+async def test_restart_does_not_mark_shutdown_when_response_delivery_fails(commands, monkeypatch):
+    home = commands.orch.paths.ductor_home
+    monkeypatch.setattr("ductor_bot.infra.restart.write_restart_sentinel", write_restart_sentinel)
+    monkeypatch.setattr("ductor_bot.infra.restart.write_restart_marker", write_restart_marker)
+    on_finish = AsyncMock(side_effect=RuntimeError("response delivery failed"))
+    register_restart_hook(home, lambda: begin_shutdown(commands.orch))
+    try:
+        with pytest.raises(RuntimeError, match="response delivery failed"):
+            await commands.dispatcher.dispatch("1.7", "/restart", on_finish=on_finish)
+        on_finish.assert_awaited_once()
+        assert (home / "restart-sentinel.json").is_file()
+        assert not (home / "restart-requested").exists()
+        assert not commands.orch.inflight_tracker.shutting_down
+    finally:
+        unregister_restart_hook(home)
 
 
 @pytest.mark.parametrize(

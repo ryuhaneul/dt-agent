@@ -44,7 +44,6 @@ def write_restart_sentinel(
     sentinel_path: Path,
 ) -> None:
     """Write a sentinel file so the bot can notify the user after restart."""
-    _restart_requested(sentinel_path)
     data = {
         "chat_id": chat_id,
         "message": message,
@@ -72,9 +71,9 @@ def consume_restart_sentinel(*, sentinel_path: Path) -> dict[str, Any] | None:
 
 def write_restart_marker(*, marker_path: Path) -> None:
     """Write a marker file that tells the running bot to shut down with EXIT_RESTART."""
-    _restart_requested(marker_path)
     marker_path.parent.mkdir(parents=True, exist_ok=True)
     marker_path.write_text("1", encoding="utf-8")
+    _restart_requested(marker_path)
     logger.info("Restart marker written")
 
 
