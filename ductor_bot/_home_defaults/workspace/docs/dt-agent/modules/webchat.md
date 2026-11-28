@@ -156,15 +156,19 @@ log files written by the native provider CLI itself; this feature does not manag
 ## Provider usage
 
 The header shows Claude slots in priority order and highlights the next visible
-slot in rotation. It shows the stored five-hour and seven-day usage on separate
-lines when both windows are available. When the next chip and overflow button
-need more room, the chips show durations and percentages without bars.
+slot in rotation for the bot's default model. It shows the stored five-hour and
+seven-day usage on separate lines when both windows are available. When the next
+chip and overflow button need more room, the chips show durations and percentages
+without bars.
 
 The Codex chip follows the Claude slots when an observation is available. When
 chips fold into the overflow menu, Claude slots take priority over Codex. Open
 any chip or the overflow button to see every available window with its usage,
-reset time and capture time. API-key slots have no OAuth usage data. The header
-hides OAuth slots without credentials and slots with disconnected API keys.
+reset time and capture time. The popover also shows the scope, reason and reset
+time of active Claude cooldowns, marking estimated times. Ready chips with usage
+data also show when one or more models are cooling down. API-key slots have no
+OAuth usage data. The header hides OAuth slots without credentials and slots
+with disconnected API keys.
 
 Use the up and down buttons in the CLI login dialog or the header usage popover
 to swap a ranked Claude slot with the adjacent ranked slot you can see. In the

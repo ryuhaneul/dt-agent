@@ -442,7 +442,8 @@ async def test_slot_blocks_with_saved_partial_missing_and_api_key_usage(page):
     response = await selector.account_selector_start(home, config)
 
     assert _slot_lines(response.text) == [
-        f"1. claude-a  Authenticated · {t('accounts.cooldown', hours=1, minutes=2, time='09:02')}",
+        f"1. claude-a  Authenticated · {t('accounts.cooldown', hours=1, minutes=2, time='09:02')}"
+        f" · {t('accounts.limit_unknown')}",
         "```",
         " 5h ██░░░░░░░░  24%  09:00",
         " 7d ██████░░░░  62%  01/16 08:00",
@@ -855,3 +856,66 @@ async def test_slot_auth_confirmation_rechecks_identity_under_lock(page, monkeyp
     assert preserved.is_dir()
     assert folder.is_dir()
     assert not (folder / "api-key-helper.detached").exists()
+
+
+@pytest.mark.parametrize("language", ["de", "en", "es", "fr", "id", "ko", "nl", "pt", "ru"])
+async def test_accounts_show_scoped_cooldowns_and_clear_model_only_slot(page, language):
+    from ductor_bot.cli.claude_accounts import CooldownReason, SlotCooldownReasons
+
+    selector, home, config = page
+    init(language)
+    _prepare_slot(home, "claude-b", "oauth")
+    _save_usage(home, "claude-b", {"five_hour": {"utilization": 0.24, "resetsAt": int(NOW + 3600)}})
+    first, second = NOW + 3720, NOW + 86400
+    registry = SlotRegistry(state_file_path(home))
+    snapshot = SlotSnapshot(
+        cooldowns={"claude-a": first},
+        model_cooldowns={"claude-b": {"": second, "model-a": second}},
+        cooldown_reasons={
+            "claude-a": SlotCooldownReasons(slot=CooldownReason("five_hour", True)),
+            "claude-b": SlotCooldownReasons(
+                models={"": CooldownReason(None, True), "model-a": CooldownReason("model_limit")}
+            ),
+        },
+    )
+    registry.save(snapshot)
+
+    response = await selector.account_selector_start(home, config)
+    lines = _slot_lines(response.text)
+    tz = ZoneInfo(config.user_timezone)
+    auth = t("accounts.authenticated")
+    full_time = datetime.fromtimestamp(first, tz).strftime("%H:%M")
+    model_time = datetime.fromtimestamp(second, tz).strftime("%m-%d %H:%M")
+    full_label = t(
+        "accounts.cooldown", hours=1, minutes=2, time=t("accounts.time_about", time=full_time)
+    )
+    assert lines[0] == f"1. claude-a  {auth} · {full_label} · {t('accounts.limit_five_hour')}"
+    model_row = lines.index(f"2. claude-b  {auth} · {t('accounts.slot_no_cooldown')}")
+    assert lines[model_row + 1 : model_row + 4] == [
+        "    " + t(
+            "accounts.model_cooldown",
+            model=t("accounts.default_model"),
+            limit=t("accounts.limit_unknown"),
+            time=t("accounts.time_about", time=model_time),
+        ),
+        "    " + t(
+            "accounts.model_cooldown",
+            model="model-a",
+            limit=t("accounts.limit_model"),
+            time=model_time,
+        ),
+        "```",
+    ]
+    unauth = t("accounts.unauthenticated")
+    assert f"3. claude-c  {unauth} · {t('accounts.no_cooldown')}" in lines
+    clear_buttons = [
+        button for row in response.buttons.rows for button in row
+        if button.callback_data.startswith("acs:c:")
+    ]
+    assert [button.callback_data for button in clear_buttons] == ["acs:c:claude-a", "acs:c:claude-b"]
+    assert clear_buttons[1].text == t("accounts.btn_clear", name="claude-b")
+    updated = await selector.handle_account_callback(home, config, clear_buttons[1].callback_data)
+    assert "acs:c:claude-b" not in _data(updated)
+    assert registry.load() == SlotSnapshot(
+        cooldowns=snapshot.cooldowns, cooldown_reasons={"claude-a": snapshot.cooldown_reasons["claude-a"]}
+    )
