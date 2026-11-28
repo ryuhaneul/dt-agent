@@ -16,6 +16,7 @@ from ductor_bot.messenger.matrix.bot import MatrixBot
 from ductor_bot.messenger.matrix.buttons import REACTION_DIGITS, ButtonTracker
 from ductor_bot.orchestrator.registry import OrchestratorResult
 from ductor_bot.session.key import SessionKey
+from ductor_bot.session.named import NamedSessionRegistry
 from tests.orchestrator.conftest import orch, workspace  # noqa: F401
 
 
@@ -496,6 +497,7 @@ async def test_stop_all_during_named_button_leaves_session_resumable(
     session = bot._orch.named_sessions.get(key.chat_id, name)
     assert session is not None
     assert session.status == "idle"
+    assert not NamedSessionRegistry(bot._orch.paths.named_sessions_path).pop_recovered_running()
 
     execute.side_effect = None
     bot._send_rich.reset_mock()

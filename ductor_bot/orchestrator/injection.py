@@ -566,7 +566,7 @@ class _SessionTurnOptions(TypedDict):
     own_name: str
 
 
-async def _interagent_session_turn(  # noqa: PLR0913
+async def _interagent_session_turn(  # noqa: PLR0913, PLR0915 -- separate setup and CLI error paths
     orch: Orchestrator,
     sender: str,
     message: str,
@@ -613,31 +613,37 @@ async def _interagent_session_turn(  # noqa: PLR0913
         prompt = source_header(question_context) + prompt
 
     ns.status = "running"
-    files_block = await build_appended_files_block(
-        orch.paths, orch._config.append_system_prompt_files
-    )
-    autocompact = await _topic_autocompact(orch, SessionKey(transport=transport, chat_id=chat_id))
-    request = AgentRequest(
-        prompt=prompt,
-        received_context=current_input_context(orch._config.user_timezone),
-        append_system_prompt=files_block,
-        autocompact=autocompact,
-        chat_id=chat_id,
-        transport=transport,
-        origin_chat_id=source_chat_id,
-        origin_topic_id=source_topic_id,
-        origin_transport=origin_transport,
-        interagent_turn=True,
-        delegation_id=delegation.request_id if delegation else "",
-        process_label=f"interagent:{ns.name}",
-        session_kind="named",
-        session_name=ns.name,
-        effort_override=ns.reasoning_effort or None,
-        resume_session=ns.session_id or None,
-        timeout_seconds=orch._config.cli_timeout,
-    )
+    try:
+        files_block = await build_appended_files_block(
+            orch.paths, orch._config.append_system_prompt_files
+        )
+        autocompact = await _topic_autocompact(
+            orch, SessionKey(transport=transport, chat_id=chat_id)
+        )
+        request = AgentRequest(
+            prompt=prompt,
+            received_context=current_input_context(orch._config.user_timezone),
+            append_system_prompt=files_block,
+            autocompact=autocompact,
+            chat_id=chat_id,
+            transport=transport,
+            origin_chat_id=source_chat_id,
+            origin_topic_id=source_topic_id,
+            origin_transport=origin_transport,
+            interagent_turn=True,
+            delegation_id=delegation.request_id if delegation else "",
+            process_label=f"interagent:{ns.name}",
+            session_kind="named",
+            session_name=ns.name,
+            effort_override=ns.reasoning_effort or None,
+            resume_session=ns.session_id or None,
+            timeout_seconds=orch._config.cli_timeout,
+        )
 
-    request = await _with_snapshot_flag(orch, request)
+        request = await _with_snapshot_flag(orch, request)
+    except (asyncio.CancelledError, Exception):
+        _settle(ns)
+        raise
     try:
         response = await orch._cli_service.execute(request)
     except asyncio.CancelledError:
@@ -676,29 +682,33 @@ async def _interagent_session_turn(  # noqa: PLR0913
             lane=lane,
         )
         ns.status = "running"
-        files_block = await build_appended_files_block(
-            orch.paths, orch._config.append_system_prompt_files
-        )
-        retry_request = AgentRequest(
-            prompt=prompt,
-            autocompact=autocompact,
-            received_context=current_input_context(orch._config.user_timezone),
-            append_system_prompt=files_block,
-            chat_id=chat_id,
-            transport=transport,
-            origin_chat_id=source_chat_id,
-            origin_topic_id=source_topic_id,
-            origin_transport=origin_transport,
-            interagent_turn=True,
-            delegation_id=delegation.request_id if delegation else "",
-            process_label=f"interagent:{ns.name}",
-            session_kind="named",
-            session_name=ns.name,
-            effort_override=ns.reasoning_effort or None,
-            resume_session=None,
-            timeout_seconds=orch._config.cli_timeout,
-        )
-        retry_request = await _with_snapshot_flag(orch, retry_request)
+        try:
+            files_block = await build_appended_files_block(
+                orch.paths, orch._config.append_system_prompt_files
+            )
+            retry_request = AgentRequest(
+                prompt=prompt,
+                autocompact=autocompact,
+                received_context=current_input_context(orch._config.user_timezone),
+                append_system_prompt=files_block,
+                chat_id=chat_id,
+                transport=transport,
+                origin_chat_id=source_chat_id,
+                origin_topic_id=source_topic_id,
+                origin_transport=origin_transport,
+                interagent_turn=True,
+                delegation_id=delegation.request_id if delegation else "",
+                process_label=f"interagent:{ns.name}",
+                session_kind="named",
+                session_name=ns.name,
+                effort_override=ns.reasoning_effort or None,
+                resume_session=None,
+                timeout_seconds=orch._config.cli_timeout,
+            )
+            retry_request = await _with_snapshot_flag(orch, retry_request)
+        except (asyncio.CancelledError, Exception):
+            _settle(ns)
+            raise
         try:
             response = await orch._cli_service.execute(retry_request)
         except asyncio.CancelledError:

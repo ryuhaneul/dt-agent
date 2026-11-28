@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import sys
@@ -398,6 +399,41 @@ class TestHandleInteragentMessage:
         ns = orch_ia._named_sessions.get(12345, "ia-main")
         assert ns is not None
         assert ns.status == "idle"
+
+    @pytest.mark.parametrize("retry", [False, True], ids=["initial", "stale-retry"])
+    async def test_cancel_during_interagent_preparation_settles_session(
+        self, orch_ia: Orchestrator, monkeypatch: pytest.MonkeyPatch, retry: bool
+    ) -> None:
+        execute = orch_ia._cli_service.execute
+        if retry:
+            await orch_ia.handle_interagent_message("main", "Seed session")
+            execute.reset_mock()
+            execute.return_value = CLIResponse(
+                result="No conversation found with session ID: sess-001",
+                is_error=True,
+            )
+
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def wait_during_preparation(*_args):
+            if retry and not execute.await_count:
+                return None
+            started.set()
+            await release.wait()
+
+        monkeypatch.setattr(
+            "ductor_bot.orchestrator.injection.build_appended_files_block", wait_during_preparation
+        )
+        task = asyncio.create_task(orch_ia.handle_interagent_message("main", "Follow up"))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        ns = orch_ia._named_sessions.get(12345, "ia-main")
+        assert ns is not None
+        assert ns.status == "running"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert ns.status == "idle"
+        assert execute.await_count == int(retry)
 
     async def test_handle_interagent_message_recovers_from_stale_session(
         self, orch_ia: Orchestrator

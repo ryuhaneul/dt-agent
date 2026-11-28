@@ -441,6 +441,13 @@ class NamedSessionRegistry:
             ns.topic_id = topic_id
         self._persist()
 
+    def mark_idle_if_running(self, chat_id: int, name: str) -> None:
+        """Persist the idle state if the session is still running."""
+        ns = self._sessions.get((chat_id, name))
+        if ns is not None and ns.status == "running":
+            ns.status = "idle"
+            self._persist()
+
     def pop_recovered_running(
         self, chat_id: int | None = None, *, transport: str | None = None
     ) -> list[NamedSession]:

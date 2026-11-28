@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -15,12 +16,14 @@ from ductor_bot.orchestrator.flows import (
     _update_session,
     heartbeat_flow,
     named_session_flow,
+    named_session_streaming,
     normal,
     normal_streaming,
 )
 from ductor_bot.orchestrator.registry import OrchestratorResult
 from ductor_bot.session import SessionData
 from ductor_bot.session.key import SessionKey
+from ductor_bot.session.named import NamedSessionRegistry
 
 
 @pytest.fixture
@@ -779,6 +782,69 @@ async def test_named_session_topic_abort(orch: Orchestrator) -> None:
     result = await named_session_flow(orch, SessionKey(chat_id=1, topic_id=42), ns.name, "Hello")
     assert result.text == ""
     assert ns.status == "idle"
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["nonstreaming", "streaming"])
+@pytest.mark.parametrize("cancel", [False, True], ids=["cli-error", "cancelled"])
+async def test_named_session_unsuccessful_turn_persists_idle(
+    orch: Orchestrator, streaming: bool, cancel: bool
+) -> None:
+    ns = orch._named_sessions.create(1, "claude", "opus", "Setup")
+    orch._named_sessions.update_after_response(1, ns.name, "sess-named")
+    key = SessionKey(chat_id=1)
+    flow = named_session_streaming if streaming else named_session_flow
+    execute = orch._cli_service.execute_streaming if streaming else orch._cli_service.execute
+
+    if cancel:
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def wait_for_reply(*_args, **_kwargs):
+            started.set()
+            await release.wait()
+
+        execute.side_effect = wait_for_reply
+        task = asyncio.create_task(flow(orch, key, ns.name, "Hello"))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        assert ns.status == "running"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        execute.return_value = _mock_response(is_error=True, result="Rate limited")
+        await flow(orch, key, ns.name, "Hello")
+        execute.assert_awaited_once()
+
+    assert ns.status == "idle"
+    path = orch.paths.named_sessions_path
+    assert not NamedSessionRegistry(path).pop_recovered_running()
+    (saved,) = json.loads(path.read_text(encoding="utf-8"))["sessions"]
+    assert saved["status"] == "idle"
+    assert saved["message_count"] == 1
+
+
+async def test_named_session_late_aborted_reply_preserves_ended(orch: Orchestrator) -> None:
+    ns = orch._named_sessions.create(1, "claude", "opus", "Setup")
+    orch._named_sessions.update_after_response(1, ns.name, "sess-named")
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def late_reply(_request):
+        started.set()
+        await release.wait()
+        return _mock_response()
+
+    orch._cli_service.execute.side_effect = late_reply
+    key = SessionKey(chat_id=1)
+    task = asyncio.create_task(named_session_flow(orch, key, ns.name, "Hello"))
+    await asyncio.wait_for(started.wait(), timeout=2)
+    assert orch._named_sessions.end_session(key.chat_id, ns.name)
+    await orch._process_registry.kill_all(key.chat_id)
+    release.set()
+
+    result = await asyncio.wait_for(task, timeout=2)
+    assert result.text == ""
+    assert ns.status == "ended"
+    assert json.loads(orch.paths.named_sessions_path.read_text(encoding="utf-8"))["sessions"] == []
 
 
 async def test_named_session_flow_uses_ns_process_label(orch: Orchestrator) -> None:
