@@ -342,6 +342,8 @@ class LogoutStatusTests(unittest.TestCase):
                     f"      {model_template.replace('{1}', model)} {label}={remaining}"
                     for model in (messages["model_default"], "model-a", "model-b")
                 ]
+                if language == "en":
+                    expected_model_a = expected_rows[1]
 
                 raw = {**legacy, "model_cooldowns": {"claude-alt": models}}
                 state.write_text(json.dumps(raw))
@@ -365,6 +367,19 @@ class LogoutStatusTests(unittest.TestCase):
                 self.assertEqual(self.run_script("logout.sh", "claude", "--list").stdout, baseline)
                 self.assertEqual(state.read_bytes(), before)
                 self.assertFalse(self.log.exists())
+
+        invalid_models = {"model-" + chr(0xD800): until, "model-" + chr(0): until, "model-huge": 1e30}
+        state.write_text(json.dumps({**legacy, "model_cooldowns": {
+            "claude": {"model-a": until, **invalid_models},
+        }}))
+        before = state.read_bytes()
+        result = self.run_script("logout.sh", "claude", "--list")
+        lines = result.stdout.splitlines()
+        default = next(i for i, line in enumerate(lines) if line.startswith("  claude "))
+        self.assertEqual(lines[default + 1], expected_model_a)
+        self.assertEqual(lines[:default + 1] + lines[default + 2:], baseline.splitlines())
+        self.assertEqual(state.read_bytes(), before)
+        self.assertFalse(self.log.exists())
 
     def test_slot_management_help_and_translations(self):
         languages = ("en", "de", "es", "fr", "id", "nl", "pt", "ru", "ko")

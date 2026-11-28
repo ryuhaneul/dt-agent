@@ -1481,6 +1481,80 @@ async function checkUsageSlotOrder(browser, width, lifecycle) {
   }
 }
 
+async function checkLongCooldownModels(browser) {
+  const page = await browser.newPage({ viewport: { width: 375, height: 844 } });
+  try {
+    let locale = 'en', model = 'model-' + 'a'.repeat(20);
+    await page.routeWebSocket('**/api/ws', () => {});
+    await page.route('**/api/**', route => {
+      const endpoint = new URL(route.request().url()).pathname;
+      const reply = json => route.fulfill({ json });
+      if (endpoint === '/api/i18n') return reply({ lang: locale, strings: config.locales[locale] });
+      if (endpoint === '/api/auth/state') return reply({ authenticated: true, csrf: 'fixture-csrf', bridge_up: true });
+      if (endpoint === '/api/masterkey/status') return reply({ state: 'unconfigured' });
+      if (endpoint === '/api/state') {
+        const slots = initialState().slots.slice(0, 4);
+        slots[0].name = 'demo';
+        slots[0].model_cooldowns = [{ model, until: futureCooldown, limit_type: 'model_limit' }];
+        return reply({
+          telegram: { state: 'up' }, bot: { up: true }, outbox: { pending: 3 },
+          web_sessions: 1, version: '9.8.7', claude: { next: 'demo', slots },
+        });
+      }
+      return reply({ topics: [], commands: [], items: [], keys: [], files: [] });
+    });
+    const chip = page.locator('[data-slot-toggle="demo"]');
+    const label = chip.locator('.slot-model-label');
+    const load = async () => {
+      await page.goto(origin);
+      await label.waitFor();
+      await page.evaluate(() => document.fonts.ready);
+    };
+    const measure = () => chip.evaluate(button => {
+      const label = button.querySelector('.slot-model-label');
+      const name = button.querySelector('.slot-name');
+      const bounds = button.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(label);
+      const ink = text.getBoundingClientRect();
+      const overlap = other => other !== button && [...text.getClientRects()].some(rect => {
+        const box = other.getBoundingClientRect();
+        return rect.left < box.right && rect.right > box.left && rect.top < box.bottom && rect.bottom > box.top;
+      });
+      return {
+        labelClipped: label.scrollWidth > label.clientWidth,
+        nameClipped: name.scrollWidth > name.clientWidth,
+        outside: ink.left < bounds.left || ink.right > bounds.right,
+        overlap: [...document.querySelectorAll('.bar button')].some(overlap),
+      };
+    });
+    for (locale of Object.keys(config.locales)) {
+      await load();
+      assert.deepEqual(await measure(), { labelClipped: false, nameClipped: false, outside: false, overlap: false }, locale);
+      const labelFor = name => config.locales[locale]['slots.model_resting'].replace('{model}', name);
+      assert.equal(await label.textContent(), labelFor(model.slice(0, 11) + '…'), locale);
+      assert.equal(await label.getAttribute('title'), labelFor(model), locale);
+    }
+    locale = 'en';
+    model = 'a'.repeat(95);
+    await load();
+    for (const width of [1280, 768, 375]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const layout = await measure();
+      assert.equal(layout.outside || layout.overlap || layout.nameClipped, false, JSON.stringify({ width, ...layout }));
+      await (width <= 1180 ? page.locator('[data-slot-more]') : chip).click();
+      const list = page.locator('.slot-popover .slot-list');
+      assert.match(await list.locator('[data-slot="demo"] .slot-cooldowns li').textContent(), new RegExp(model));
+      assert.equal(await list.evaluate(node => node.scrollWidth - node.clientWidth), 0, `${width}px`);
+      await page.keyboard.press('Escape');
+    }
+    console.log('Long Claude model names: 375px in 9 locales, and 1280/768/375px with no header overlap or popover overflow.');
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkSlotInteractions(browser) {
   await checkUsageRegressions(browser);
   for (const [width, height, theme] of [
@@ -1501,6 +1575,7 @@ try {
       checkHeaderMatrix(browser),
       checkSlotInteractions(browser),
       Promise.all([
+        checkLongCooldownModels(browser),
         ...[1280, 375].map(width => checkUsageSlotOrder(browser, width)),
         checkUsageSlotOrder(browser, 375, 'scroll'),
         checkUsageSlotOrder(browser, 1280, 'session'),

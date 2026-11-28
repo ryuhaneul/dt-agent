@@ -653,12 +653,15 @@ dialog::backdrop{background:rgba(0,0,0,.45);backdrop-filter:blur(2px)}
 .slot-window .slot-percent{color:var(--fg);font-weight:600}
 .slot-reset{font-size:.68rem}
 .slot-model-label,.slot-cooldowns{color:var(--warn)}
+.slot-chip:has(.slot-model-label) .slot-name{flex:none}
+.slot-chip .slot-model-label{flex:0 1 auto;white-space:nowrap}
 .slot-cooldowns{margin-top:6px;padding:0;list-style:none;font-size:.74rem;line-height:1.5}
+.slot-cooldowns li{overflow-wrap:anywhere}
 .slot-cooldowns li+li{margin-top:3px}
 .slot-captured{margin-top:6px}
 @media(width > 1180px){
   .bar:has(.claude-slots:not([hidden])) > :is(.logo,.stat),
-  .slot-chip[data-primary]:not([data-narrow-cooldown]),.slot-chip .slot-label{flex:none}
+  .slot-chip[data-primary]:not([data-narrow-cooldown]),.slot-chip .slot-label:not(.slot-model-label){flex:none}
   .slot-chip[data-narrow-cooldown]{overflow:clip}
   .slot-chips{overflow:clip;overflow-clip-margin:4px}
   .slot-chip[data-primary] .slot-name{min-width:0}

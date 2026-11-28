@@ -135,15 +135,24 @@ function chip(slot, windows, status, next, primary, now) {
   const label = kind === 'ok' ? '' : status?.label ?? t('slots.no_data');
   const models = slot.model_cooldowns ?? [];
   let modelLabel = '';
+  let modelTitle = '';
   if (kind === 'ok' && models.length) {
-    modelLabel = models.length === 1
-      ? t('slots.model_resting', { model: modelName(models[0].model) })
-      : t('slots.models_resting', { n: models.length });
+    if (models.length === 1) {
+      const name = modelName(models[0].model);
+      const characters = [...name];
+      const shortened = characters.length > 12;
+      modelLabel = t('slots.model_resting', {
+        model: shortened ? characters.slice(0, 11).join('') + '…' : name,
+      });
+      if (shortened) modelTitle = ` title="${esc(t('slots.model_resting', { model: name }))}"`;
+    } else {
+      modelLabel = t('slots.models_resting', { n: models.length });
+    }
   }
   return `<button class="slot-chip" type="button" data-slot-toggle="${esc(slot.name)}" data-provider="${slot.kind === 'codex' ? 'codex' : 'claude'}" data-status="${kind}" ${next ? 'data-next' : ''} ${primary ? 'data-primary' : ''} ${TOGGLE}>
     ${next ? `<span class="slot-pip" aria-hidden="true"></span><span class="sr-only">${esc(t('slots.next'))}</span>` : ''}
     <span class="slot-name">${esc(slot.name)}</span>${usage}${label ? `<span class="slot-label">${esc(label)}</span>` : ''}
-    ${modelLabel ? `<span class="slot-label slot-model-label">${esc(modelLabel)}</span>` : ''}
+    ${modelLabel ? `<span class="slot-label slot-model-label"${modelTitle}>${esc(modelLabel)}</span>` : ''}
   </button>`;
 }
 

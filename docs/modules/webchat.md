@@ -165,10 +165,11 @@ The Codex chip follows the Claude slots when an observation is available. When
 chips fold into the overflow menu, Claude slots take priority over Codex. Open
 any chip or the overflow button to see every available window with its usage,
 reset time and capture time. The popover also shows the scope, reason and reset
-time of active Claude cooldowns, marking estimated times. Ready chips with usage
-data also show when one or more models are cooling down. API-key slots have no
-OAuth usage data. The header hides OAuth slots without credentials and slots
-with disconnected API keys.
+time of active Claude cooldowns, marking estimated times. When a slot's login
+has expired, the popover shows its model-specific cooldowns and omits the
+slot-wide cooldown. Ready chips with usage data also show when one or more
+models are cooling down. API-key slots have no OAuth usage data. The header
+hides OAuth slots without credentials and slots with disconnected API keys.
 
 Use the up and down buttons in the CLI login dialog or the header usage popover
 to swap a ranked Claude slot with the adjacent ranked slot you can see. In the

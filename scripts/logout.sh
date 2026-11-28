@@ -819,7 +819,7 @@ if isinstance(models, dict):
     now = time.time()
     for model in sorted(key for key in models if isinstance(key, str)):
         until = models[model]
-        if any(char in model for char in "\t\r\n") or not isinstance(until, (int, float)):
+        if not model.isprintable() or not isinstance(until, (int, float)):
             continue
         if not until > now:
             continue
@@ -827,7 +827,8 @@ if isinstance(models, dict):
             minutes = math.ceil((until - now) / 60)
         except (ValueError, OverflowError):
             continue
-        print(f"{minutes}\t{model}")
+        if minutes <= 2**63 - 1:
+            print(f"{minutes}\t{model}")
 PYMODELCOOLDOWN
 )"
         while IFS= read -r model_row; do

@@ -263,6 +263,29 @@ def _cooldown_summary(slot: claude_slots.SlotOverview, now: float, timezone: Zon
     return f"{label} · {_limit_name(slot['cooldown_limit_type'])}"
 
 
+def _model_cooldown_lines(
+    models: list[claude_slots.ModelCooldownOverview], timezone: ZoneInfo
+) -> list[str]:
+    shown = models[:3] if len(models) > 4 else models
+    lines = [
+        "    "
+        + t(
+            "accounts.model_cooldown",
+            model=(
+                "`" + model["model"].replace("`", "'") + "`"
+                if model["model"]
+                else t("accounts.default_model")
+            ),
+            limit=_limit_name(model["limit_type"]),
+            time=_reset_text(model["until"], timezone, "%m-%d %H:%M", estimated=model["estimated"]),
+        )
+        for model in shown
+    ]
+    if len(shown) < len(models):
+        lines.append("    " + t("accounts.model_cooldown_more", n=len(models) - len(shown)))
+    return lines
+
+
 # API key slots skip the OAuth usage line, which adds one branch.
 def _build_page(  # noqa: C901
     home: Path, config: AgentConfig, note: str = ""
@@ -303,18 +326,7 @@ def _build_page(  # noqa: C901
         priority = index < len(accounts)
         unused = "" if priority else " · " + t("accounts.unused")
         lines.append(f"{index + 1}. {name}  {auth} · {cooldown}{unused}")
-        lines.extend(
-            "    "
-            + t(
-                "accounts.model_cooldown",
-                model=model["model"] or t("accounts.default_model"),
-                limit=_limit_name(model["limit_type"]),
-                time=_reset_text(
-                    model["until"], timezone, "%m-%d %H:%M", estimated=model["estimated"]
-                ),
-            )
-            for model in models
-        )
+        lines.extend(_model_cooldown_lines(models, timezone))
         if kind == "oauth":
             try:
                 usage_lines = render_account_usage_lines(usage.get(name), config, now=now)

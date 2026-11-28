@@ -409,7 +409,11 @@ def rejected_limit_type(events: Sequence[object]) -> str | None:
         info = event.get("rate_limit_info")
         if isinstance(info, dict) and info.get("status") == "rejected":
             limit_type = info.get("rateLimitType")
-            return limit_type if isinstance(limit_type, str) and limit_type else None
+            return (
+                limit_type
+                if isinstance(limit_type, str) and limit_type and limit_type.isprintable()
+                else None
+            )
     return None
 
 

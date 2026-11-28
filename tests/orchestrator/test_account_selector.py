@@ -900,7 +900,7 @@ async def test_accounts_show_scoped_cooldowns_and_clear_model_only_slot(page, la
         ),
         "    " + t(
             "accounts.model_cooldown",
-            model="model-a",
+            model="`model-a`",
             limit=t("accounts.limit_model"),
             time=model_time,
         ),
@@ -919,3 +919,63 @@ async def test_accounts_show_scoped_cooldowns_and_clear_model_only_slot(page, la
     assert registry.load() == SlotSnapshot(
         cooldowns=snapshot.cooldowns, cooldown_reasons={"claude-a": snapshot.cooldown_reasons["claude-a"]}
     )
+
+    if language != "en":
+        return
+
+    slots = ["claude-a", "claude-b", "claude-c", "claude-d"]
+    (home / "config" / "config.json").write_text(json.dumps({"claude_accounts": slots}))
+    names = ["model-" + "a" * 30 + f"-{i:02d}" for i in range(13)]
+    for slot in slots[2:]:
+        _prepare_slot(home, slot, "oauth")
+    snapshot = SlotSnapshot(
+        model_cooldowns={slot: dict.fromkeys(names, second) for slot in slots}
+    )
+    registry.save(snapshot)
+
+    def model_lines(response):
+        return [line for line in response.text.splitlines() if line.startswith("    ")]
+
+    def line_for(model):
+        return "    " + t(
+            "accounts.model_cooldown",
+            model=f"`{model}`",
+            limit=t("accounts.limit_unknown"),
+            time=model_time,
+        )
+
+    refreshed = await selector.handle_account_callback(home, config, "acs:r")
+    assert len(refreshed.text) <= 4096
+    short_lines = [line_for(model) for model in names[:3]]
+    summary = "    " + t("accounts.model_cooldown_more", n=10)
+    assert model_lines(refreshed) == (short_lines + [summary]) * 4
+
+    snapshot.model_cooldowns[slots[0]] = dict.fromkeys(names[:4], second)
+    registry.save(snapshot)
+    refreshed = await selector.handle_account_callback(home, config, "acs:r")
+    assert model_lines(refreshed) == [
+        *short_lines, line_for(names[3]), *((short_lines + [summary]) * 3)
+    ]
+
+    from html import escape
+
+    from ductor_bot.messenger.telegram.callbacks import edit_selector_response
+    from ductor_bot.messenger.telegram.sender import send_rich
+
+    raw_model = "model-*preview* _test_ [x](y) < & " + chr(96)
+    registry.save(SlotSnapshot(model_cooldowns={"claude-b": {raw_model: second}}))
+    response = await selector.account_selector_start(home, config)
+    bot = SimpleNamespace(
+        send_message=AsyncMock(return_value=SimpleNamespace(message_id=1)),
+        edit_message_text=AsyncMock(),
+    )
+    assert await send_rich(bot, 1, response.text)
+    assert await edit_selector_response(bot, 1, 1, response)
+    expected_model = escape(raw_model.replace(chr(96), "'"))
+    expected_line = escape(line_for("MODEL_PLACEHOLDER")).replace(
+        "`MODEL_PLACEHOLDER`", f"<code>{expected_model}</code>"
+    )
+    for call in (bot.send_message.await_args, bot.edit_message_text.await_args):
+        html = call.kwargs["text"]
+        assert expected_line in html
+        assert "<pre>" in html and "</pre>" in html

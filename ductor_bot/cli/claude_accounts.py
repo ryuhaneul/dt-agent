@@ -449,7 +449,9 @@ def _load_cooldown_reason(raw: object) -> CooldownReason | None:
         return None
     limit_type = raw["limit_type"]
     estimated = raw.get("estimated")
-    if (limit_type is None or isinstance(limit_type, str)) and type(estimated) is bool:
+    if (limit_type is None or (isinstance(limit_type, str) and limit_type.isprintable())) and type(
+        estimated
+    ) is bool:
         return CooldownReason(limit_type, estimated)
     return None
 
@@ -551,7 +553,14 @@ class SlotRegistry:
         model_cooldowns = {
             slot: entries
             for slot, value in (models_raw.items() if isinstance(models_raw, dict) else [])
-            if isinstance(slot, str) and (entries := _load_cooldowns(value))
+            if isinstance(slot, str)
+            and (
+                entries := {
+                    model: until
+                    for model, until in _load_cooldowns(value).items()
+                    if model.isprintable()
+                }
+            )
         }
         last_used = raw.get("last_used")
         if not isinstance(last_used, str):

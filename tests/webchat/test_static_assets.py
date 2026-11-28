@@ -101,6 +101,12 @@ def test_i18n_keys_and_placeholders_exist(markup):
     assert ".slot-model-label,.slot-cooldowns{color:var(--warn)}" in css
     assert ".slot-cooldowns{margin-top:6px;padding:0;list-style:none;font-size:.74rem;line-height:1.5}" in css
     assert ".slot-cooldowns li+li{margin-top:3px}" in css
+    assert ".slot-chip:has(.slot-model-label) .slot-name{flex:none}" in css
+    assert ".slot-chip .slot-model-label{flex:0 1 auto;white-space:nowrap}" in css
+    assert ".slot-cooldowns li{overflow-wrap:anywhere}" in css
+    for locale in LANGUAGES:
+        chat = _load_toml(STATIC.parents[2] / f"i18n/{locale}/chat.toml")
+        assert set(re.findall(r"\{(\w+)\}", chat["accounts.model_cooldown_more"])) == {"n"}
 
 
 def test_header_rename_language_and_menu_contract(markup):

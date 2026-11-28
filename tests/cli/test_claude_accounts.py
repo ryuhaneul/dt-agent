@@ -923,6 +923,8 @@ def test_model_cooldown_state_round_trip(tmp_path):
         "limit-type",
         "estimated",
         "unpaired-reasons",
+        "nonprintable-limit",
+        "nonprintable-model",
     ],
 )
 def test_model_cooldown_state_skips_invalid_entries(tmp_path, monkeypatch, invalid):
@@ -959,6 +961,13 @@ def test_model_cooldown_state_skips_invalid_entries(tmp_path, monkeypatch, inval
     elif invalid in {"string-epoch", "infinite-epoch", "overflowing-epoch"}:
         epochs = {"string-epoch": "30", "infinite-epoch": float("inf"), "overflowing-epoch": 10**400}
         raw["model_cooldowns"]["claude-a"]["model-b"] = epochs[invalid]
+    elif invalid == "nonprintable-limit":
+        raw["cooldown_reasons"]["claude-a"]["slot"]["limit_type"] = chr(0xD800)
+        expected_reasons["claude-a"].slot = None
+    elif invalid == "nonprintable-model":
+        name = "model-" + chr(0xD800)
+        raw["model_cooldowns"]["claude-a"][name] = 30
+        raw["cooldown_reasons"]["claude-a"]["models"][name] = valid_reason
     elif invalid in {"limit-type", "estimated"}:
         raw["model_cooldowns"]["claude-a"]["model-b"] = 30
         expected_models["claude-a"]["model-b"] = 30.0
@@ -974,7 +983,12 @@ def test_model_cooldown_state_skips_invalid_entries(tmp_path, monkeypatch, inval
     else:
         registry.state_path.write_text(json.dumps(raw))
 
+    expected_cooldowns = {"claude-a": 10.0}
+    if invalid in {"nonprintable-limit", "nonprintable-model"}:
+        registry.update(lambda state: state.cooldowns.update({"claude-b": 40.0}))
+        expected_cooldowns["claude-b"] = 40.0
+
     snapshot = registry.load()
-    assert snapshot.cooldowns == {"claude-a": 10.0}
+    assert snapshot.cooldowns == expected_cooldowns
     assert snapshot.model_cooldowns == expected_models
     assert snapshot.cooldown_reasons == expected_reasons
