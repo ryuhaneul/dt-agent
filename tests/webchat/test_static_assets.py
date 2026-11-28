@@ -933,7 +933,7 @@ async function fetch(url,options={}){
     if(parsed.pathname.endsWith('/buttons')){
       if(buttonsHold)await buttonsHold;
       if(buttonsFailure)return response(buttonsFailure.status,{error:buttonsFailure.code});
-      return response(202,{turn_id:'button-turn',entry_id:body.entry_id,answered:body.label});
+      return response(202,{turn_id:`button-turn-${body.entry_id}`,entry_id:body.entry_id,answered:body.label});
     }
     if(parsed.pathname.includes('/turns/')&&parsed.pathname.endsWith('/cancel')){
       if(cancelHold)await cancelHold;
@@ -1206,8 +1206,15 @@ assert.ok(markup(215).includes(strings['buttons.answered'].replace('{label}','Na
 // Long UTF-8 labels match server truncation, selectors and user messages cannot submit.
 const longLabel='界😀'.repeat(20),bytes=new TextEncoder().encode(longLabel);
 let end=64;while((bytes[end]&0xc0)===0x80)--end;
-const unicode=makeEntry(214,{button_kinds:[['reply']],buttons:[[{text:longLabel,callback_data:new TextDecoder().decode(bytes.slice(0,end))}]]});
+const submittedLabel=new TextDecoder().decode(bytes.slice(0,end));
+const unicode=makeEntry(214,{button_kinds:[['reply']],buttons:[[{text:longLabel,callback_data:submittedLabel}]]});
 await chat.namespace.handleEvent({type:'entry',tid:'1.2',entry:unicode});assert.ok(markup(214).includes('aria-disabled="false"'));
+clickChoice('e214',longLabel);await flush();
+const queuedChoice=thread.children.flatMap(group=>group.children).find(row=>row.dataset.queueTurn==='button-turn-e214');
+assert.ok(queuedChoice,'the accepted button must render before any queued event');
+assert.ok(queuedChoice.markup.includes(submittedLabel));assert.ok(!queuedChoice.markup.includes(longLabel));
+assert.ok(queuedChoice.markup.includes(strings['chat.queued']));
+assert.ok(queuedChoice.markup.includes('data-cancel-turn="button-turn-e214"'));
 const beforeInvalid=buttonCalls().length;clickChoice('e210','<img onerror="x">');clickChoice('e211','missing');await flush();assert.equal(buttonCalls().length,beforeInvalid);
 // Selector requests use server kinds and revision, lock duplicates and preserve the latest screen.
 function clickSelector(id,data){const target=new Element();target.dataset={callbackEntry:id,callbackData:data};thread.emit('click',{target});}

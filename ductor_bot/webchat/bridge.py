@@ -753,6 +753,7 @@ def _register_conversation_routes(  # noqa: C901, PLR0915
         *,
         session_name: str | None = None,
         accept: Callable[[], Awaitable[bool]] | None = None,
+        queue_when_busy: bool = False,
     ) -> web.Response:
         key = from_tid(tid)
 
@@ -823,7 +824,7 @@ def _register_conversation_routes(  # noqa: C901, PLR0915
             if accept is not None:
                 await accept()
             return web.json_response(command)
-        if turns.busy(tid) and accept is not None:
+        if accept is not None and not queue_when_busy and turns.busy(tid):
             raise WebCommandBusyError
         return await submit_turn()
 
@@ -954,7 +955,7 @@ def _register_conversation_routes(  # noqa: C901, PLR0915
                     return annotated
 
                 response = await dispatch_text(
-                    tid, text, session_name=session_name, accept=accept_choice
+                    tid, text, session_name=session_name, accept=accept_choice, queue_when_busy=True
                 )
 
             try:
