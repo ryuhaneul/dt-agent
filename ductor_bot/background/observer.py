@@ -17,7 +17,6 @@ from ductor_bot.infra.input_context import add_input_wait, current_input_context
 from ductor_bot.infra.task_runner import TaskRunOptions, run_oneshot_task
 from ductor_bot.multiagent.session_gate import GateCancelled
 from ductor_bot.session.key import SessionKey
-from ductor_bot.session.named import is_interagent_session_name
 from ductor_bot.workspace.loader import build_appended_files_block
 
 if TYPE_CHECKING:
@@ -95,6 +94,10 @@ class BackgroundObserver:
     ) -> None:
         """Resolve the receiving agent's topic value immediately before execution."""
         self._autocompact_resolver = resolver
+
+    def set_sessions(self, sessions: NamedSessionRegistry) -> None:
+        """Connect the registry that stores Named session responses."""
+        self._sessions = sessions
 
     def set_session_gate(
         self,
@@ -244,12 +247,11 @@ class BackgroundObserver:
             reservation.release()
 
     async def _finish_session_task(self, bg_task: BackgroundTask, result: BackgroundResult) -> None:
-        """Store an inter-agent session's response, give the place back, then send the result.
+        """Store the Named session's response, return any reserved place, then deliver.
 
-        The response is stored while the session is still protected; the place is returned
-        before the (possibly slow) delivery to the transport.
+        For a gated session, storage happens while the reservation still protects the session.
         """
-        if self._sessions is not None and is_interagent_session_name(bg_task.session_name):
+        if self._sessions is not None and bg_task.session_name:
             self._sessions.update_after_response(
                 bg_task.chat_id, bg_task.session_name, result.session_id
             )

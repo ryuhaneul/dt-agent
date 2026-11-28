@@ -135,7 +135,7 @@ async def test_new_named_background_dispatch_never_borrows_foreground(
     if tool_name == "ask_agent.py":
         assert not private_requests
         assert (await main._sessions.get_active(key)).session_id == "source-42"
-        assert main._named_sessions.get(key.chat_id, name).session_id == ""
+        assert main._named_sessions.get(key.chat_id, name).session_id == "actual-new-named-id"
         assert not bus._delegations
         return
     assert len(private_requests) == 1
@@ -155,7 +155,7 @@ async def test_new_named_background_dispatch_never_borrows_foreground(
     assert f"Original session key: tg:-777:42 @{name}" in request.prompt
     assert "Provider: codex; provider session ID: unconfirmed" in request.prompt
     assert (await main._sessions.get_active(key)).session_id == "source-42"
-    assert main._named_sessions.get(key.chat_id, name).session_id == ""
+    assert main._named_sessions.get(key.chat_id, name).session_id == "actual-new-named-id"
     assert not bus._delegations
 
 

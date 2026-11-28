@@ -29,7 +29,6 @@ from ductor_bot.messenger.telegram.sender import (
 )
 from ductor_bot.messenger.telegram.typing import TypingContext
 from ductor_bot.session.key import SessionKey
-from ductor_bot.session.named import is_interagent_session_name
 from ductor_bot.text.response_format import (
     SEP,
     fmt,
@@ -240,12 +239,6 @@ class TelegramTransport:
         elapsed = t("age.s", n=f"{env.elapsed_seconds:.0f}")
 
         if env.session_name:
-            # Update named session registry. Inter-agent sessions were already stored by the
-            # background observer while the session was still protected by its gate.
-            if not is_interagent_session_name(env.session_name):
-                self._bot._orch.named_sessions.update_after_response(
-                    env.chat_id, env.session_name, env.session_id
-                )
             text = self._format_named_session(env, elapsed)
             from ductor_bot.messenger.telegram.buttons import extract_buttons_for_session
 

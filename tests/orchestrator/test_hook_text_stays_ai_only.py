@@ -159,6 +159,9 @@ def test_followup_submission_carries_the_session_message_count(orch) -> None:
         def set_autocompact_resolver(self, resolver):
             captured["resolver"] = resolver
 
+        def set_sessions(self, sessions):
+            captured["sessions"] = sessions
+
         def submit(self, sub, _exec_config):
             captured["sub"] = sub
             return "task"
