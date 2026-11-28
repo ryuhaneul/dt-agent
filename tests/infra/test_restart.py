@@ -127,6 +127,32 @@ class TestRestartMarker:
         assert consume_restart_marker(marker_path=marker) is True
         assert not marker.exists()
 
+    @pytest.mark.parametrize("delete_fails", [False, True], ids=["success", "failure"])
+    def test_consume_calls_hook_only_after_marker_is_deleted(
+        self, tmp_path: Path, delete_fails: bool
+    ) -> None:
+        from ductor_bot.infra.restart import (
+            consume_restart_marker,
+            register_restart_hook,
+            unregister_restart_hook,
+        )
+
+        marker = tmp_path / "restart-requested"
+        marker_exists_at_hook = []
+        register_restart_hook(tmp_path, lambda: marker_exists_at_hook.append(marker.exists()))
+        try:
+            if delete_fails:
+                marker.mkdir()
+                with pytest.raises(IsADirectoryError):
+                    consume_restart_marker(marker_path=marker)
+                assert marker_exists_at_hook == []
+            else:
+                marker.write_text("1", encoding="utf-8")
+                assert consume_restart_marker(marker_path=marker) is True
+                assert marker_exists_at_hook == [False]
+        finally:
+            unregister_restart_hook(tmp_path)
+
     def test_consume_missing_returns_false(self, tmp_path: Path) -> None:
         from ductor_bot.infra.restart import consume_restart_marker
 

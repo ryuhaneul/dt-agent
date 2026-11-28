@@ -85,7 +85,7 @@ def consume_restart_marker(*, marker_path: Path, at_startup: bool = False) -> bo
     """
     if not marker_path.exists():
         return False
+    marker_path.unlink(missing_ok=True)
     if not at_startup:
         _restart_requested(marker_path)
-    marker_path.unlink(missing_ok=True)
     return True
