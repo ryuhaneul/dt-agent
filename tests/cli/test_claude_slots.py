@@ -180,18 +180,27 @@ def test_clear_preserves_other_entries_and_overview_contract(home, slot_logs):
                 "authenticated": True,
                 "auth_expired": False,
                 "cooldown_until": reset,
+                "cooldown_limit_type": None,
+                "cooldown_estimated": False,
+                "model_cooldowns": [],
             },
             {
                 "name": "claude-b",
                 "authenticated": False,
                 "auth_expired": False,
                 "cooldown_until": reset,
+                "cooldown_limit_type": None,
+                "cooldown_estimated": False,
+                "model_cooldowns": [],
             },
             {
                 "name": "claude-c",
                 "authenticated": False,
                 "auth_expired": False,
                 "cooldown_until": None,
+                "cooldown_limit_type": None,
+                "cooldown_estimated": False,
+                "model_cooldowns": [],
             },
         ]
     }
@@ -452,6 +461,9 @@ def test_overview_ignores_stored_api_key_auth_failure(home):
             "authenticated": True,
             "auth_expired": False,
             "cooldown_until": None,
+            "cooldown_limit_type": None,
+            "cooldown_estimated": False,
+            "model_cooldowns": [],
         }
     ]
 
@@ -951,3 +963,131 @@ def test_identity_issuance_does_not_recreate_a_removed_directory(home, monkeypat
     monkeypatch.setattr(claude_slots, "_write_slot_marker", remove_before_write)
     assert claude_slots.slot_identity(home, folder.name).startswith("cfg:")
     assert not folder.exists()
+
+
+@pytest.mark.parametrize("scope", ["slot", "all", "model-only"])
+def test_clear_cooldown_removes_model_state(home, slot_logs, scope):
+    from ductor_bot.cli.claude_accounts import CooldownReason, SlotCooldownReasons
+    from ductor_bot.cli.claude_slots import clear_cooldown
+
+    target, other = "claude-a", "claude-b"
+    reset = time.time() + 3600
+    registry = SlotRegistry(state_file_path(home))
+    snapshot = SlotSnapshot(
+        cooldowns={other: reset},
+        model_cooldowns={slot: {"model-a": reset} for slot in (target, other)},
+        cooldown_reasons={
+            slot: SlotCooldownReasons(models={"model-a": CooldownReason("model_limit", True)})
+            for slot in (target, other)
+        },
+    )
+    snapshot.cooldown_reasons[other].slot = CooldownReason("five_hour")
+    if scope != "model-only":
+        snapshot.cooldowns[target] = reset
+        snapshot.cooldown_reasons[target].slot = CooldownReason("seven_day")
+    registry.save(snapshot)
+
+    clear_cooldown(home, None if scope == "all" else target)
+
+    if scope == "all":
+        assert registry.load() == SlotSnapshot()
+        assert slot_logs() == ["All Claude slot cooldowns cleared"]
+    else:
+        assert registry.load() == SlotSnapshot(
+            cooldowns={other: reset},
+            model_cooldowns={other: snapshot.model_cooldowns[other]},
+            cooldown_reasons={other: snapshot.cooldown_reasons[other]},
+        )
+        assert slot_logs() == [f"Claude slot cooldown cleared: {target}"]
+
+
+@pytest.mark.parametrize("operation", ["logout", "remove"])
+def test_slot_auth_change_removes_model_cooldowns(home, monkeypatch, operation):
+    from ductor_bot.cli import claude_slots
+    from ductor_bot.cli.claude_accounts import CooldownReason, SlotCooldownReasons
+
+    target, other = "claude-a", "claude-b"
+    registry = SlotRegistry(state_file_path(home))
+    directory = registry.state_path.parent / target
+    directory.mkdir(parents=True)
+    credentials = directory / ".credentials.json"
+    credentials.write_text("{}")
+    reset = time.time() + 3600
+    snapshot = SlotSnapshot(
+        cooldowns={target: reset, other: reset},
+        model_cooldowns={slot: {"model-a": reset} for slot in (target, other)},
+        cooldown_reasons={
+            slot: SlotCooldownReasons(
+                slot=CooldownReason("five_hour"),
+                models={"model-a": CooldownReason("model_limit")},
+            )
+            for slot in (target, other)
+        },
+    )
+    registry.save(snapshot)
+
+    def fake_logout(argv, **_kwargs):
+        assert argv == ("claude", "auth", "logout")
+        credentials.unlink()
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(claude_slots.subprocess, "run", fake_logout)
+    if operation == "logout":
+        claude_slots.logout(home, target)
+    else:
+        claude_slots.remove(home, target)
+
+    state = registry.load()
+    assert state.cooldowns == {other: reset}
+    assert state.model_cooldowns == {other: snapshot.model_cooldowns[other]}
+    assert state.cooldown_reasons == {other: snapshot.cooldown_reasons[other]}
+
+
+def test_overview_and_show_report_active_cooldown_details(home):
+    from ductor_bot.cli.claude_accounts import CooldownReason, SlotCooldownReasons
+    from ductor_bot.cli.claude_slots import overview
+
+    reset = time.time() + 3600
+    expired = time.time() - 60
+    slots = ["claude-a", "claude-b", "claude-c"]
+    SlotRegistry(state_file_path(home)).save(
+        SlotSnapshot(
+            cooldowns=dict(zip(slots, (reset, reset, expired), strict=True)),
+            model_cooldowns={slots[0]: {"model-b": reset, "model-c": expired, "model-a": reset}},
+            cooldown_reasons={
+                slots[0]: SlotCooldownReasons(
+                    slot=CooldownReason("five_hour", True),
+                    models={
+                        "model-a": CooldownReason("model_limit", True),
+                        "model-c": CooldownReason("model_limit"),
+                    },
+                ),
+                slots[2]: SlotCooldownReasons(slot=CooldownReason("seven_day", True)),
+            },
+        )
+    )
+    state = overview(home, AgentConfig(claude_accounts=slots))
+    active, legacy, inactive = state["slots"]
+    assert active["cooldown_limit_type"] == "five_hour"
+    assert active["cooldown_estimated"] is True
+    assert active["model_cooldowns"] == [
+        {"model": "model-a", "until": reset, "limit_type": "model_limit", "estimated": True},
+        {"model": "model-b", "until": reset, "limit_type": None, "estimated": False},
+    ]
+    assert legacy["cooldown_until"] == reset
+    assert inactive["cooldown_until"] is None
+    for row in (legacy, inactive):
+        assert row["cooldown_limit_type"] is None
+        assert row["cooldown_estimated"] is False
+        assert row["model_cooldowns"] == []
+
+    result = subprocess.run(
+        [sys.executable, "-m", "ductor_bot.cli.claude_slots", "show"],
+        env=dict(os.environ, DUCTOR_HOME=str(home)),
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    assert json.loads(result.stdout) == state

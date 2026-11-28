@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -312,6 +313,57 @@ class LogoutStatusTests(unittest.TestCase):
                            if line.startswith("  claude-alt"))
                 self.assertIn("cooldown=" + expected, row)
                 self.assertEqual(state.read_bytes() if state.exists() else None, before)
+                self.assertFalse(self.log.exists())
+
+        translations = (self.repo / "scripts/logout.sh").read_text(encoding="utf-8")
+        until = time.time() + 3630
+        legacy = {"cooldowns": {"claude-alt": until}}
+        models = {
+            "model-b": until,
+            "model-expired": time.time() - 60,
+            "model-a": until,
+            "": until,
+            "model\tbad": until,
+            "model\nbad": until,
+            "model\rbad": until,
+            "model-invalid": str(until),
+            "model-infinite": float("inf"),
+        }
+        for language in ("en", "de", "es", "fr", "id", "nl", "pt", "ru", "ko"):
+            with self.subTest(language=language):
+                self.env["ONBOARD_LANGUAGE"] = language
+                catalog = translations.split(f"logout_text_{language}() {{\n", 1)[1].split("\n}", 1)[0]
+                messages = dict(re.findall(r"^        (\w+)\) printf '%s' \$'([^']+)' ;;$", catalog, re.M))
+                label = messages["cooldown_label"]
+                remaining = messages["cooldown_remaining"].replace("{1}", "1").replace("{2}", "1")
+                model_template = messages["cooldown_model"]
+                self.assertIn("{1}", model_template)
+                expected_rows = [
+                    f"      {model_template.replace('{1}', model)} {label}={remaining}"
+                    for model in (messages["model_default"], "model-a", "model-b")
+                ]
+
+                raw = {**legacy, "model_cooldowns": {"claude-alt": models}}
+                state.write_text(json.dumps(raw))
+                before = state.read_bytes()
+                result = self.run_script("logout.sh", "claude", "--list")
+                lines = result.stdout.splitlines()
+                index = next(i for i, line in enumerate(lines) if line.startswith("  claude-alt"))
+                self.assertIn(f"{label}={remaining}", lines[index])
+                self.assertEqual(lines[index + 1:index + 4], expected_rows)
+                self.assertEqual([line for line in lines if line.startswith("      ")], expected_rows)
+                self.assertEqual(state.read_bytes(), before)
+                self.assertFalse(self.log.exists())
+
+        self.env["ONBOARD_LANGUAGE"] = "en"
+        state.write_text(json.dumps(legacy))
+        baseline = self.run_script("logout.sh", "claude", "--list").stdout
+        for malformed in ([], {"claude-alt": []}, {"claude-alt": {"model-a": {"until": until}}}):
+            with self.subTest(malformed=malformed):
+                state.write_text(json.dumps({**legacy, "model_cooldowns": malformed}))
+                before = state.read_bytes()
+                self.assertEqual(self.run_script("logout.sh", "claude", "--list").stdout, baseline)
+                self.assertEqual(state.read_bytes(), before)
                 self.assertFalse(self.log.exists())
 
     def test_slot_management_help_and_translations(self):

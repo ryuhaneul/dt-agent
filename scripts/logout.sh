@@ -45,6 +45,8 @@ logout_text_en() {
         cooldown_label) printf '%s' $'cooldown' ;;
         cooldown_none) printf '%s' $'none' ;;
         cooldown_remaining) printf '%s' $'{1}h {2}m' ;;
+        cooldown_model) printf '%s' $'{1} only' ;;
+        model_default) printf '%s' $'default model' ;;
         slot_error_unknown_slot) printf '%s' $'Unknown slot.' ;;
         slot_error_invalid_priority) printf '%s' $'Priority must contain every configured slot exactly once.' ;;
         slot_error_invalid_delta) printf '%s' $'Invalid move direction.' ;;
@@ -111,6 +113,8 @@ logout_text_de() {
         cooldown_label) printf '%s' $'Cooldown' ;;
         cooldown_none) printf '%s' $'keiner' ;;
         cooldown_remaining) printf '%s' $'{1} Std. {2} Min.' ;;
+        cooldown_model) printf '%s' $'Nur {1}' ;;
+        model_default) printf '%s' $'Standardmodell' ;;
         slot_error_unknown_slot) printf '%s' $'Unbekannter Slot.' ;;
         slot_error_invalid_priority) printf '%s' $'Die Priorität muss jeden konfigurierten Slot genau einmal enthalten.' ;;
         slot_error_invalid_delta) printf '%s' $'Ungültige Verschieberichtung.' ;;
@@ -177,6 +181,8 @@ logout_text_es() {
         cooldown_label) printf '%s' $'espera' ;;
         cooldown_none) printf '%s' $'ninguna' ;;
         cooldown_remaining) printf '%s' $'{1}h {2}min' ;;
+        cooldown_model) printf '%s' $'Solo {1}' ;;
+        model_default) printf '%s' $'modelo predeterminado' ;;
         slot_error_unknown_slot) printf '%s' $'Slot desconocido.' ;;
         slot_error_invalid_priority) printf '%s' $'La prioridad debe incluir cada slot configurado exactamente una vez.' ;;
         slot_error_invalid_delta) printf '%s' $'Dirección de movimiento no válida.' ;;
@@ -243,6 +249,8 @@ logout_text_fr() {
         cooldown_label) printf '%s' $'délai' ;;
         cooldown_none) printf '%s' $'aucun' ;;
         cooldown_remaining) printf '%s' $'{1}h {2}min' ;;
+        cooldown_model) printf '%s' $'{1} seulement' ;;
+        model_default) printf '%s' $'modèle par défaut' ;;
         slot_error_unknown_slot) printf '%s' $'Slot inconnu.' ;;
         slot_error_invalid_priority) printf '%s' $'La priorité doit inclure chaque slot configuré exactement une fois.' ;;
         slot_error_invalid_delta) printf '%s' $'Direction de déplacement invalide.' ;;
@@ -309,6 +317,8 @@ logout_text_id() {
         cooldown_label) printf '%s' $'jeda' ;;
         cooldown_none) printf '%s' $'tidak ada' ;;
         cooldown_remaining) printf '%s' $'{1}j {2}m' ;;
+        cooldown_model) printf '%s' $'Hanya {1}' ;;
+        model_default) printf '%s' $'model bawaan' ;;
         slot_error_unknown_slot) printf '%s' $'Slot tidak dikenal.' ;;
         slot_error_invalid_priority) printf '%s' $'Prioritas harus memuat setiap slot terkonfigurasi tepat sekali.' ;;
         slot_error_invalid_delta) printf '%s' $'Arah perpindahan tidak valid.' ;;
@@ -375,6 +385,8 @@ logout_text_nl() {
         cooldown_label) printf '%s' $'wachttijd' ;;
         cooldown_none) printf '%s' $'geen' ;;
         cooldown_remaining) printf '%s' $'{1}u {2}m' ;;
+        cooldown_model) printf '%s' $'Alleen {1}' ;;
+        model_default) printf '%s' $'standaardmodel' ;;
         slot_error_unknown_slot) printf '%s' $'Onbekende slot.' ;;
         slot_error_invalid_priority) printf '%s' $'De prioriteit moet elke ingestelde slot precies één keer bevatten.' ;;
         slot_error_invalid_delta) printf '%s' $'Ongeldige verplaatsingsrichting.' ;;
@@ -441,6 +453,8 @@ logout_text_pt() {
         cooldown_label) printf '%s' $'espera' ;;
         cooldown_none) printf '%s' $'nenhuma' ;;
         cooldown_remaining) printf '%s' $'{1}h {2}min' ;;
+        cooldown_model) printf '%s' $'Apenas {1}' ;;
+        model_default) printf '%s' $'modelo padrão' ;;
         slot_error_unknown_slot) printf '%s' $'Slot desconhecido.' ;;
         slot_error_invalid_priority) printf '%s' $'A prioridade deve incluir cada slot configurado exatamente uma vez.' ;;
         slot_error_invalid_delta) printf '%s' $'Direção de movimento inválida.' ;;
@@ -507,6 +521,8 @@ logout_text_ru() {
         cooldown_label) printf '%s' $'ожидание' ;;
         cooldown_none) printf '%s' $'нет' ;;
         cooldown_remaining) printf '%s' $'{1}ч {2}м' ;;
+        cooldown_model) printf '%s' $'Только {1}' ;;
+        model_default) printf '%s' $'модель по умолчанию' ;;
         slot_error_unknown_slot) printf '%s' $'Неизвестный слот.' ;;
         slot_error_invalid_priority) printf '%s' $'Приоритет должен содержать каждый настроенный слот ровно один раз.' ;;
         slot_error_invalid_delta) printf '%s' $'Недопустимое направление перемещения.' ;;
@@ -575,6 +591,8 @@ logout_text_ko() {
         cooldown_label) printf '%s' $'쿨다운' ;;
         cooldown_none) printf '%s' $'없음' ;;
         cooldown_remaining) printf '%s' $'{1}시간 {2}분' ;;
+        cooldown_model) printf '%s' $'{1} 만' ;;
+        model_default) printf '%s' $'기본 모델' ;;
         slot_error_unknown_slot) printf '%s' $'알 수 없는 슬롯입니다.' ;;
         slot_error_invalid_priority) printf '%s' $'우선순위에는 설정된 모든 슬롯이 정확히 한 번씩 있어야 합니다.' ;;
         slot_error_invalid_delta) printf '%s' $'이동 방향이 잘못되었습니다.' ;;
@@ -785,6 +803,43 @@ PYCOOLDOWN
             printf " %s" "$(say default_marker)"
         fi
         printf '\n'
+        local model_cooldowns model_row model
+        model_cooldowns="$(python3 - "$AUTH_DIR_HOST/_claude-slots.json" "$slot" <<'PYMODELCOOLDOWN'
+import json
+import math
+import sys
+import time
+try:
+    with open(sys.argv[1], encoding="utf-8") as stream:
+        raw = json.load(stream)
+    models = raw.get("model_cooldowns", {}).get(sys.argv[2], {})
+except (OSError, ValueError, TypeError, AttributeError):
+    models = {}
+if isinstance(models, dict):
+    now = time.time()
+    for model in sorted(key for key in models if isinstance(key, str)):
+        until = models[model]
+        if any(char in model for char in "\t\r\n") or not isinstance(until, (int, float)):
+            continue
+        if not until > now:
+            continue
+        try:
+            minutes = math.ceil((until - now) / 60)
+        except (ValueError, OverflowError):
+            continue
+        print(f"{minutes}\t{model}")
+PYMODELCOOLDOWN
+)"
+        while IFS= read -r model_row; do
+            [ -n "$model_row" ] || continue
+            remaining="${model_row%%$'\t'*}"
+            model="${model_row#*$'\t'}"
+            if [ -z "$model" ]; then
+                model="$(say model_default)"
+            fi
+            cooldown="$(say cooldown_remaining "$((remaining / 60))" "$((remaining % 60))")"
+            printf '      %s %s=%s\n' "$(say cooldown_model "$model")" "$(say cooldown_label)" "$cooldown"
+        done <<< "$model_cooldowns"
     done
     if [ "$found" -eq 0 ]; then
         say no_slots
