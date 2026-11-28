@@ -10,7 +10,8 @@ import shlex
 import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from stat import S_ISREG
+from typing import Any, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -26,7 +27,7 @@ DEFAULT_INSTRUCTION = (
     "Read through TASK_DESCRIPTION.md and carry it out. Stay focused and complete the task neatly."
 )
 RULE_FILENAMES = ("CLAUDE.md", "AGENTS.md", "GEMINI.md")
-BODY_LIMIT = 256 * 1024
+BODY_LIMIT = 1024 * 1024
 
 
 _MODE_MEANING = {
@@ -322,11 +323,72 @@ def _python(source: str) -> set[str]:
     return names
 
 
+_SHELL_SPECIAL = re.compile(r"""[ \t\r\n#'"\\]""")
+_DOUBLE_QUOTE_SPECIAL = re.compile(r'["\\]')
+
+
+def _read_shell_quote(line: str, quote: str, start: int) -> tuple[str, int]:
+    if quote == "'":
+        closing = line.find("'", start)
+        if closing == -1:
+            raise ValueError("No closing quotation")
+        return line[start:closing], closing + 1
+
+    parts: list[str] = []
+    while match := _DOUBLE_QUOTE_SPECIAL.search(line, start):
+        end = match.start()
+        parts.append(line[start:end])
+        if line[end] == '"':
+            return "".join(parts), end + 1
+        start = end + 2
+        if start > len(line):
+            raise ValueError("No escaped character")
+        # POSIX shlex only removes a backslash before a double quote or another backslash.
+        escaped = line[end + 1]
+        parts.append(escaped if escaped in ('"', "\\") else line[end:start])
+    raise ValueError("No closing quotation")
+
+
+def _split_shell_line(line: str) -> list[str]:
+    """Match POSIX shlex.split with comments, processing ordinary text in runs."""
+    words: list[str] = []
+    parts: list[str] = []
+    start = 0
+    while match := _SHELL_SPECIAL.search(line, start):
+        end = match.start()
+        if end > start:
+            parts.append(line[start:end])
+        marker = line[end]
+        start = end + 1
+        if marker in ("'", '"'):
+            quoted, start = _read_shell_quote(line, marker, start)
+            parts.append(quoted)
+        elif marker == "\\":
+            if start == len(line):
+                raise ValueError("No escaped character")
+            parts.append(line[start])
+            start += 1
+        else:
+            if parts:
+                words.append("".join(parts))
+                parts.clear()
+            if marker == "#":
+                newline = line.find("\n", start)
+                start = len(line) if newline == -1 else newline + 1
+    if start < len(line):
+        parts.append(line[start:])
+    if parts:
+        words.append("".join(parts))
+    return words
+
+
 def _commands(source: str) -> set[str]:  # noqa: C901, PLR0912 -- moved CLI scanner
     names: set[str] = set()
     for line in source.splitlines():
         try:
-            words = shlex.split(line, comments=True)
+            words = (
+                shlex.split(line, comments=True) if len(line) <= 4096 else _split_shell_line(line)
+            )
         except ValueError:
             continue
         initial = (
@@ -358,22 +420,44 @@ def _commands(source: str) -> set[str]:  # noqa: C901, PLR0912 -- moved CLI scan
     return names
 
 
+def read_description(path: Path, limit: int) -> tuple[int, bytes | None]:
+    """Return the byte size and read the description only within the limit."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not S_ISREG(info.st_mode):
+            raise OSError("Task description must be a regular file")
+        if info.st_size > limit:
+            return info.st_size, None
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            original = stream.read(limit)
+        if len(original) == limit:
+            size = os.fstat(fd).st_size
+            if size > limit:
+                return size, None
+        return len(original), original
+    finally:
+        os.close(fd)
+
+
 def scan_secrets(  # noqa: C901 -- moved CLI scanner
     folder: Path,
     declared: set[str],
     inventory: set[str] | None,
     *,
     body: str | None = None,
+    body_skip_reason: Literal["too_large", "unreadable"] | None = None,
 ) -> dict[str, object]:
-    """Inspect task/scripts, optionally substituting an unsaved assignment body.
+    """Inspect scripts and an on-disk, proposed, or already read assignment.
 
-    The override lets web clients check a proposed create/edit before saving it.
+    Web callers can supply the description text or the reason it was skipped.
     No inventory values or source excerpts are returned.
     """
     names: set[str] = set()
     indicators: set[str] = set()
-    skipped = 0
-    files = [folder / "TASK_DESCRIPTION.md"]
+    description = folder / "TASK_DESCRIPTION.md"
+    skipped = int(body_skip_reason is not None)
+    files = [description] if body_skip_reason is None else []
     for directory, dirs, children in os.walk(folder / "scripts", followlinks=False):
         skipped += sum(name not in _SKIP and (Path(directory) / name).is_symlink() for name in dirs)
         dirs[:] = [
@@ -383,15 +467,13 @@ def scan_secrets(  # noqa: C901 -- moved CLI scanner
             Path(directory) / name for name in children if Path(name).suffix in _EXTENSIONS
         )
     for file in files:
-        if file.is_symlink() or not file.resolve().is_relative_to(folder):
+        source = body if file == description else None
+        if source is None and (file.is_symlink() or not file.resolve().is_relative_to(folder)):
             skipped += 1
             continue
         try:
-            source = (
-                body
-                if file.name == "TASK_DESCRIPTION.md" and body is not None
-                else file.read_text(encoding="utf-8")
-            )
+            if source is None:
+                source = file.read_text(encoding="utf-8")
             indicators.update(
                 marker for marker in ("load_secrets", "fill_secret") if marker in source
             )
@@ -417,6 +499,8 @@ def scan_secrets(  # noqa: C901 -- moved CLI scanner
         "warning": _WARNING if names or indicators else None,
         "limitations": [_LIMITATION],
     }
+    if body_skip_reason == "too_large":
+        result["skipped_file_reasons"] = {description.name: body_skip_reason}
     if inventory is not None:
         result.update(known=sorted(names & inventory), unknown=sorted(names - inventory))
     return result
@@ -433,7 +517,7 @@ def body_sha256(body: str) -> str:
 
 def _validate_body(body: str) -> None:
     if len(body.encode("utf-8")) > BODY_LIMIT:
-        raise ValueError("Task description exceeds 256 KiB")
+        raise ValueError(f"Task description exceeds {BODY_LIMIT // 1024} KiB")
 
 
 def _validate_job(job: dict[str, Any]) -> None:
