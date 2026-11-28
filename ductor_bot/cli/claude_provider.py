@@ -113,6 +113,7 @@ class _StreamPassOutcome:
     final_result: ResultEvent | None = None
     stderr_text: str = ""
     returncode: int | None = None
+    rate_limit_events: list[object] = field(default_factory=list)
 
 
 class ClaudeCodeCLI(BaseCLI):
@@ -229,7 +230,7 @@ class ClaudeCodeCLI(BaseCLI):
         """Send a prompt and return the final result (with optional fallback)."""
 
         async def _attempt(slot: str | None) -> tuple[AttemptOutcome, CLIResponse]:
-            response = await self._send_once(
+            response, rate_limit_events = await self._send_once(
                 prompt,
                 resume_session=resume_session,
                 continue_session=continue_session,
@@ -242,6 +243,7 @@ class ClaudeCodeCLI(BaseCLI):
                 is_error=response.is_error,
                 stderr=response.stderr,
                 result_text=response.result or "",
+                rate_limit_events=rate_limit_events,
             )
             return outcome, response.model_copy(update={"stderr": response.stderr[:2000]})
 
@@ -253,6 +255,7 @@ class ClaudeCodeCLI(BaseCLI):
             registry=self._registry,
             default_tz=self._default_timezone(),
             attempt=_attempt,
+            model=self._config.model or "",
         )
         return self._apply_send_prefix(rotation)
 
@@ -301,7 +304,7 @@ class ClaudeCodeCLI(BaseCLI):
         timeout_seconds: float | None,
         timeout_controller: TimeoutController | None,
         slot_name: str | None,
-    ) -> CLIResponse:
+    ) -> tuple[CLIResponse, list[object]]:
         """Execute one non-streaming pass using *slot_name* (or CLI default)."""
         prompt_files = self._write_prompt_files()
         usage_output = b""
@@ -340,7 +343,7 @@ class ClaudeCodeCLI(BaseCLI):
                 provider_label="CLI",
             )
             await self._capture_usage(usage_output, slot_name, captured_at=captured_at)
-            return response
+            return response, extract_usage_events(usage_output)
         finally:
             await _cleanup_prompt_files(prompt_files)
 
@@ -384,7 +387,8 @@ class ClaudeCodeCLI(BaseCLI):
         accounts = await current_slot_candidates(
             Path(self._config.ductor_home), self._config.claude_accounts
         )
-        hot = await hot_slots(self._registry, accounts) if accounts else []
+        model = self._config.model or ""
+        hot = await hot_slots(self._registry, accounts, model=model) if accounts else []
 
         first_auth_slot: str | None = None
         first_rl_slot: str | None = None
@@ -558,7 +562,14 @@ class ClaudeCodeCLI(BaseCLI):
                         time.time() + UNPARSABLE_RESET_COOLDOWN_SECONDS, tz=self._default_timezone()
                     )
 
-                await record_cooldown(self._registry, slot, reset_dt.timestamp())
+                await record_cooldown(
+                    self._registry,
+                    slot,
+                    reset_dt.timestamp(),
+                    model=model,
+                    estimated=reset_estimated,
+                    events=capture.rate_limit_events,
+                )
                 if first_rl_slot is None:
                     first_rl_slot = slot
                     first_rl_reset = reset_dt
@@ -662,6 +673,7 @@ class ClaudeCodeCLI(BaseCLI):
                         capture.final_result = event
                     yield event
         finally:
+            capture.rate_limit_events = [event for event, _ in usage_events]
             try:
                 await self._save_usage_events(usage_events, slot_name)
             finally:
@@ -747,6 +759,7 @@ class ClaudeCodeCLI(BaseCLI):
                 capture.stderr_text + "\n" + (final.result if final else ""),
                 self._default_timezone(),
             )
+            reset_estimated = reset_dt is None
             if reset_dt is None:
                 logger.warning(
                     "Claude slot=%s reset time unparsable — cooling down for 1 hour", slot_name
@@ -754,7 +767,14 @@ class ClaudeCodeCLI(BaseCLI):
                 reset_dt = datetime.fromtimestamp(
                     time.time() + UNPARSABLE_RESET_COOLDOWN_SECONDS, tz=self._default_timezone()
                 )
-            await record_cooldown(self._registry, slot_name, reset_dt.timestamp())
+            await record_cooldown(
+                self._registry,
+                slot_name,
+                reset_dt.timestamp(),
+                model=self._config.model or "",
+                estimated=reset_estimated,
+                events=capture.rate_limit_events,
+            )
 
     async def _send_streaming_once(  # noqa: PLR0913
         self,

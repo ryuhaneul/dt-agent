@@ -89,6 +89,7 @@ async def bridge(tmp_path, monkeypatch):
         ),
         _orch=SimpleNamespace(paths=paths),
     )
+    bot._orch.config = bot.config
     runtime = SimpleNamespace(
         topic_registry_lock=asyncio.Lock(),
         link=SimpleNamespace(state=lambda: {"state": "unknown"}),
@@ -220,6 +221,25 @@ async def test_state_uses_current_disk_priority_for_rows_and_next(bridge):
     claude = (await response.json())["claude"]
     assert [slot["name"] for slot in claude["slots"]] == accounts
     assert claude["next"] == "claude-alt"
+
+
+@pytest.mark.parametrize(
+    ("limited_model", "expected"), [("model-a", "claude-b"), ("model-b", "claude-a")]
+)
+async def test_state_next_uses_orchestrator_model(bridge, limited_model, expected):
+    client, bot, _, paths = bridge
+    bot._orch.config = AgentConfig(model="model-a")
+    accounts = ["claude-a", "claude-b"]
+    write_state_accounts(paths, accounts)
+    for name in accounts:
+        write_slot_credentials(paths.ductor_home, name)
+    SlotRegistry(state_file_path(paths.ductor_home)).save(SlotSnapshot(
+        model_cooldowns={"claude-a": {limited_model: time.time() + 3600}},
+    ))
+
+    response = await client.get(f"{_PREFIX}/state", headers=headers())
+    assert response.status == 200
+    assert (await response.json())["claude"]["next"] == expected
 
 
 async def test_state_reports_slots_in_priority_order_with_stored_usage(bridge):
@@ -699,6 +719,7 @@ async def conversation(tmp_path, monkeypatch):
     )
     orch = SimpleNamespace(
         paths=paths,
+        config=config,
         _sessions=sessions,
         _autocompact_global_lock=asyncio.Lock(),
         _lock_pool=pool,

@@ -26,7 +26,7 @@ import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Generic, TypeVar
@@ -39,6 +39,8 @@ from ductor_bot.cli.claude_accounts import (
     SUBSCRIPTION_RETRY_MAX_SECONDS,
     AuthFailureDetails,
     AuthFailureKind,
+    CooldownReason,
+    SlotCooldownReasons,
     SlotRegistry,
     SlotSnapshot,
     container_slot_config_dir,
@@ -58,6 +60,7 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 UNPARSABLE_RESET_COOLDOWN_SECONDS = 3600
+SLOT_WIDE_LIMIT_TYPES = frozenset({"five_hour", "seven_day"})
 
 
 # Process-wide lock for cooldown state mutations. Shared between the chat
@@ -159,14 +162,15 @@ class AttemptOutcome:
     """Provider-agnostic summary of one subprocess attempt.
 
     The rotation driver only needs returncode, error flag, stderr, and the
-    final result text to decide whether a rate-limit occurred and to parse
-    the reset timestamp — all other payload fields stay on ``T``.
+    final result text to detect a rate limit and parse its reset timestamp.
+    Rate-limit events determine the cooldown scope.
     """
 
     returncode: int | None
     is_error: bool
     stderr: str
     result_text: str
+    rate_limit_events: list[object] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -263,6 +267,8 @@ def make_registry(
 async def hot_slots(
     registry: SlotRegistry | None,
     accounts: Sequence[str],
+    *,
+    model: str,
 ) -> list[str]:
     """Return ready slots, including subscription retries whose backoff has elapsed."""
     async with _get_lock():
@@ -272,6 +278,7 @@ async def hot_slots(
         s
         for s in accounts
         if snapshot.cooldowns.get(s, 0.0) <= now
+        and snapshot.model_cooldowns.get(s, {}).get(model, 0.0) <= now
         and (
             s not in snapshot.auth_failures
             or (
@@ -394,15 +401,47 @@ async def clear_auth_failure(
             await await_process_cleanup(asyncio.to_thread(registry.update, clear))
 
 
-async def record_cooldown(
+def rejected_limit_type(events: Sequence[object]) -> str | None:
+    """Return the limit type of the last rejected rate-limit event."""
+    for event in reversed(events):
+        if not isinstance(event, dict) or event.get("type") != "rate_limit_event":
+            continue
+        info = event.get("rate_limit_info")
+        if isinstance(info, dict) and info.get("status") == "rejected":
+            limit_type = info.get("rateLimitType")
+            return limit_type if isinstance(limit_type, str) and limit_type else None
+    return None
+
+
+async def record_cooldown(  # noqa: PLR0913
     registry: SlotRegistry | None,
     slot_name: str,
     reset_epoch: float,
+    *,
+    model: str,
+    estimated: bool,
+    events: Sequence[object],
 ) -> None:
     """Persist cooldown for *slot_name* under the shared lock."""
+    limit_type = rejected_limit_type(events)
 
     def record(snapshot: SlotSnapshot) -> None:
-        snapshot.cooldowns[slot_name] = reset_epoch
+        reasons = snapshot.cooldown_reasons.setdefault(slot_name, SlotCooldownReasons())
+        if limit_type is None:
+            model_limited = snapshot.model_cooldowns.get(slot_name, {}).get(model, 0) > time.time()
+        else:
+            model_limited = limit_type not in SLOT_WIDE_LIMIT_TYPES
+
+        if model_limited:
+            previous = reasons.models.get(model)
+            model_limit_type = (
+                previous.limit_type if limit_type is None and previous else limit_type
+            )
+            snapshot.model_cooldowns.setdefault(slot_name, {})[model] = reset_epoch
+            reasons.models[model] = CooldownReason(model_limit_type, estimated)
+        else:
+            snapshot.cooldowns[slot_name] = reset_epoch
+            reasons.slot = CooldownReason(limit_type, estimated)
         snapshot.last_used = slot_name
 
     async with _get_lock():
@@ -488,6 +527,7 @@ async def run_with_rotation(  # noqa: C901, PLR0912, PLR0915 -- auth/quota rotat
     registry: SlotRegistry | None,
     default_tz: ZoneInfo,
     attempt: Callable[[str | None], Awaitable[tuple[AttemptOutcome, T]]],
+    model: str,
 ) -> RotationResult[T]:
     """Drive the slot-rotation state machine around *attempt*.
 
@@ -511,7 +551,7 @@ async def run_with_rotation(  # noqa: C901, PLR0912, PLR0915 -- auth/quota rotat
         outcome, payload = await attempt(None)
         return RotationResult(payload=payload, slot=None)
 
-    hot = await hot_slots(registry, account_list)
+    hot = await hot_slots(registry, account_list, model=model)
 
     first_rl_slot: str | None = None
     first_auth_slot: str | None = None
@@ -587,7 +627,14 @@ async def run_with_rotation(  # noqa: C901, PLR0912, PLR0915 -- auth/quota rotat
                     time.time() + UNPARSABLE_RESET_COOLDOWN_SECONDS, tz=default_tz
                 )
 
-            await record_cooldown(registry, slot, reset_dt.timestamp())
+            await record_cooldown(
+                registry,
+                slot,
+                reset_dt.timestamp(),
+                model=model,
+                estimated=reset_estimated,
+                events=outcome.rate_limit_events,
+            )
             if first_rl_slot is None:
                 first_rl_slot = slot
                 first_rl_reset = reset_dt
@@ -639,6 +686,7 @@ async def run_with_rotation(  # noqa: C901, PLR0912, PLR0915 -- auth/quota rotat
                     outcome.stderr + "\n" + outcome.result_text,
                     default_tz,
                 )
+                reset_estimated = reset_dt is None
                 if reset_dt is None:
                     logger.warning(
                         "Claude slot=%s reset time unparsable — cooling down for 1 hour", top
@@ -646,7 +694,14 @@ async def run_with_rotation(  # noqa: C901, PLR0912, PLR0915 -- auth/quota rotat
                     reset_dt = datetime.fromtimestamp(
                         time.time() + UNPARSABLE_RESET_COOLDOWN_SECONDS, tz=default_tz
                     )
-                await record_cooldown(registry, top, reset_dt.timestamp())
+                await record_cooldown(
+                    registry,
+                    top,
+                    reset_dt.timestamp(),
+                    model=model,
+                    estimated=reset_estimated,
+                    events=outcome.rate_limit_events,
+                )
             return RotationResult(
                 payload=payload,
                 slot=top,

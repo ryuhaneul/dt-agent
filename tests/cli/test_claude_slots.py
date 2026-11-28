@@ -266,7 +266,9 @@ def _cooldown_worker(home, operation, loaded, release):
 
         clear_cooldown(home, "claude-a")
     else:
-        asyncio.run(record_cooldown(registry, operation, 9999999999.0))
+        asyncio.run(
+            record_cooldown(registry, operation, 9999999999.0, model="model-a", estimated=False, events=[])
+        )
 
 
 def _config_worker(path, operation, loaded, release):
@@ -595,10 +597,10 @@ async def test_logout_preserves_slot_and_quarantines_until_credentials_change(
     assert snapshot.cooldowns == {"claude-c": 200}
     assert snapshot.auth_failures == {slot: registry.credential_mtimes(slot)}
     assert snapshot.auth_failure_details[slot].kind == "login_expired"
-    assert await hot_slots(registry, [slot, "claude-b"]) == ["claude-b"]
+    assert await hot_slots(registry, [slot, "claude-b"], model="model-a") == ["claude-b"]
     assert set(usage.load()) == {"claude-c"}
     credentials.write_text("new fixture")
-    assert await hot_slots(registry, [slot, "claude-b"]) == [slot, "claude-b"]
+    assert await hot_slots(registry, [slot, "claude-b"], model="model-a") == [slot, "claude-b"]
 
 
 @pytest.mark.parametrize(

@@ -89,6 +89,7 @@ class TestRunWithRotation:
         attempter = _ScriptedAttempter([_ok("single")])
 
         result: RotationResult[_Payload] = await run_with_rotation(
+            model="model-a",
             accounts=[],
             registry=registry,
             default_tz=utc,
@@ -109,6 +110,7 @@ class TestRunWithRotation:
         attempter = _ScriptedAttempter([_ok("first")])
 
         result = await run_with_rotation(
+            model="model-a",
             accounts=["claude", "claude-alt"],
             registry=registry,
             default_tz=utc,
@@ -127,6 +129,7 @@ class TestRunWithRotation:
         attempter = _ScriptedAttempter([_rl("resets 3pm"), _ok("second")])
 
         result = await run_with_rotation(
+            model="model-a",
             accounts=["claude", "claude-alt"],
             registry=registry,
             default_tz=utc,
@@ -159,6 +162,7 @@ class TestRunWithRotation:
         )
 
         result = await run_with_rotation(
+            model="model-a",
             accounts=["claude", "claude-alt", "claude-third"],
             registry=registry,
             default_tz=utc,
@@ -182,6 +186,7 @@ class TestRunWithRotation:
         attempter = _ScriptedAttempter([_rl("resets 3pm", tag="cool")])
 
         result = await run_with_rotation(
+            model="model-a",
             accounts=["claude", "claude-alt"],
             registry=registry,
             default_tz=utc,
@@ -202,6 +207,7 @@ class TestRunWithRotation:
         attempter = _ScriptedAttempter([_rl_unparsable("boom"), _ok("second")])
 
         result = await run_with_rotation(
+            model="model-a",
             accounts=["claude", "claude-alt"],
             registry=registry,
             default_tz=utc,
@@ -235,6 +241,7 @@ async def test_missing_model_reset_uses_one_hour_cooldown(registry, utc, all_coo
     )
     attempter = _ScriptedAttempter([limited] if all_cooling else [limited, _ok("second")])
     result = await run_with_rotation(
+        model="model-a",
         accounts=["claude", "claude-alt"], registry=registry, default_tz=utc, attempt=attempter
     )
     snapshot = registry.load()
@@ -378,6 +385,7 @@ async def test_auth_expired_top_is_not_probed_while_other_slot_is_cooling(regist
     await record_auth_failure(registry, "claude", registry.credential_mtimes("claude"))
     attempter = _ScriptedAttempter([_ok()])
     result = await run_with_rotation(
+        model="model-a",
         accounts=["claude", "claude-alt"],
         registry=registry,
         default_tz=utc,
@@ -444,6 +452,7 @@ async def test_old_attempt_cannot_overwrite_or_clear_new_login_quarantine(
 
     pending = asyncio.create_task(
         run_with_rotation(
+            model="model-a",
             accounts=accounts,
             registry=registry,
             default_tz=utc,
@@ -456,6 +465,7 @@ async def test_old_attempt_cannot_overwrite_or_clear_new_login_quarantine(
         os.utime(credential, ns=(old + 1000000, old + 1000000))
         newest = registry.credential_mtimes("claude-a")
         await run_with_rotation(
+            model="model-a",
             accounts=accounts,
             registry=registry,
             default_tz=utc,
@@ -466,7 +476,7 @@ async def test_old_attempt_cannot_overwrite_or_clear_new_login_quarantine(
         release.set()
         await pending
     assert registry.load().auth_failures.get("claude-a") == newest
-    assert await hot_slots(registry, accounts) == ([] if old_success else ["claude-b"])
+    assert await hot_slots(registry, accounts, model="model-a") == ([] if old_success else ["claude-b"])
 
 
 async def test_api_key_auth_failure_record_is_noop_and_stale_record_is_ignored(tmp_path):
@@ -485,7 +495,7 @@ async def test_api_key_auth_failure_record_is_noop_and_stale_record_is_ignored(t
     before = registry.state_path.read_bytes()
     await record_auth_failure(registry, "claude-api", mtimes)
     assert registry.state_path.read_bytes() == before
-    assert await hot_slots(registry, ["claude-api", "claude"]) == ["claude-api", "claude"]
+    assert await hot_slots(registry, ["claude-api", "claude"], model="model-a") == ["claude-api", "claude"]
     assert await fallback_slot(registry, ["claude-api", "claude"]) == "claude-api"
 
 
@@ -588,6 +598,7 @@ async def test_credit_exhaustion_uses_hour_cooldown_and_probes_again(registry, u
     )
     attempter = _ScriptedAttempter([(credit_error, _Payload("credit")), _ok()])
     result = await run_with_rotation(
+        model="model-a",
         accounts=["claude-api", "claude"],
         registry=registry,
         default_tz=utc,
@@ -600,6 +611,7 @@ async def test_credit_exhaustion_uses_hour_cooldown_and_probes_again(registry, u
     registry.save(SlotSnapshot(cooldowns={"claude-api": 1800003600.0}))
     probe = _ScriptedAttempter([(credit_error, _Payload("credit"))])
     result = await run_with_rotation(
+        model="model-a",
         accounts=["claude-api"],
         registry=registry,
         default_tz=utc,
@@ -627,6 +639,7 @@ async def test_subscription_retry_backoff_cap_and_restart(registry, utc, monkeyp
     for delay in [1800, 3600, 7200, 14400, 21600, 21600]:
         attempter = _ScriptedAttempter([(failure, _Payload("billing")), _ok()])
         result = await run_with_rotation(
+            model="model-a",
             accounts=["claude-a", "claude-b"],
             registry=SlotRegistry(registry.state_path),
             default_tz=utc,
@@ -637,9 +650,9 @@ async def test_subscription_retry_backoff_cap_and_restart(registry, utc, monkeyp
         details = SlotRegistry(registry.state_path).load().auth_failure_details["claude-a"]
         assert (details.failed_at, details.retry_delay) == (clock[0], delay)
         clock[0] += delay - 1
-        assert await hot_slots(registry, ["claude-a", "claude-b"]) == ["claude-b"]
+        assert await hot_slots(registry, ["claude-a", "claude-b"], model="model-a") == ["claude-b"]
         clock[0] += 1
-        assert await hot_slots(registry, ["claude-a", "claude-b"]) == ["claude-a", "claude-b"]
+        assert await hot_slots(registry, ["claude-a", "claude-b"], model="model-a") == ["claude-a", "claude-b"]
     child = await asyncio.to_thread(
         subprocess.run,
         [
@@ -654,9 +667,9 @@ from ductor_bot.cli.claude_accounts import SlotRegistry
 registry = SlotRegistry(Path(sys.argv[1]))
 detail = registry.load().auth_failure_details['claude-a']
 slot_rotation.time = SimpleNamespace(time=lambda: detail.failed_at + detail.retry_delay - 1)
-assert asyncio.run(slot_rotation.hot_slots(registry, ['claude-a', 'claude-b'])) == ['claude-b']
+assert asyncio.run(slot_rotation.hot_slots(registry, ['claude-a', 'claude-b'], model="model-a")) == ['claude-b']
 slot_rotation.time = SimpleNamespace(time=lambda: detail.failed_at + detail.retry_delay)
-assert asyncio.run(slot_rotation.hot_slots(registry, ['claude-a', 'claude-b'])) == ['claude-a', 'claude-b']
+assert asyncio.run(slot_rotation.hot_slots(registry, ['claude-a', 'claude-b'], model="model-a")) == ['claude-a', 'claude-b']
 print(json.dumps([detail.kind, detail.failed_at, detail.retry_delay]))
 """,
             str(registry.state_path),
@@ -683,11 +696,12 @@ async def test_login_quarantine_never_becomes_time_retryable(registry, utc, monk
         await record_auth_failure(registry, "claude-a", mtimes)
         assert registry.load().auth_failure_details["claude-a"].kind == "login_expired"
     monkeypatch.setattr(slot_rotation, "time", SimpleNamespace(time=lambda: 9999999999.0))
-    assert await hot_slots(SlotRegistry(registry.state_path), ["claude-a", "claude-b"]) == [
+    assert await hot_slots(SlotRegistry(registry.state_path), ["claude-a", "claude-b"], model="model-a") == [
         "claude-b"
     ]
     attempter = _ScriptedAttempter([_ok()])
     await run_with_rotation(
+        model="model-a",
         accounts=["claude-a", "claude-b"],
         registry=registry,
         default_tz=utc,
@@ -726,9 +740,9 @@ async def test_duplicate_subscription_failures_preserve_retry_schedule(registry,
         assert await fail_three_requests() == details
         clock[0] = deadline - 1
         assert await fail_three_requests() == details
-        assert await hot_slots(registry, ["claude-a", "claude-b"]) == ["claude-b"]
+        assert await hot_slots(registry, ["claude-a", "claude-b"], model="model-a") == ["claude-b"]
         clock[0] = deadline
-        assert await hot_slots(registry, ["claude-a", "claude-b"]) == ["claude-a", "claude-b"]
+        assert await hot_slots(registry, ["claude-a", "claude-b"], model="model-a") == ["claude-a", "claude-b"]
 
 
 @pytest.fixture
@@ -758,6 +772,7 @@ async def test_running_slot_blocks_removal(deletion_home, utc):
         return _ok()
 
     rotation = asyncio.create_task(run_with_rotation(
+        model="model-a",
         accounts=["claude-a"],
         registry=SlotRegistry(state_file_path(deletion_home)),
         default_tz=utc,
@@ -829,6 +844,7 @@ async def test_deleted_slot_is_skipped_during_and_after_removal(
     async def run():
         if driver == "regular":
             await run_with_rotation(
+                model="model-a",
                 accounts=accounts,
                 registry=make_registry(working_dir=child / "workspace"),
                 default_tz=utc,
@@ -1262,7 +1278,110 @@ async def test_standalone_slot_rotation_without_config_directory(tmp_path, utc):
     registry = make_registry(working_dir=tmp_path / "workspace")
     assert not (tmp_path / "config").exists()
     result = await run_with_rotation(
+        model="model-a",
         accounts=["claude-standalone"], registry=registry, default_tz=utc, attempt=attempt,
     )
     assert attempt.calls == ["claude-standalone"]
     assert result.slot == "claude-standalone"
+
+
+def _limit_event(kind, status="rejected"):
+    return {
+        "type": "rate_limit_event",
+        "rate_limit_info": {"status": status, "rateLimitType": kind},
+    }
+
+
+@pytest.mark.parametrize(
+    ("events", "previous_until", "previous_kind", "scope", "kind", "estimated"),
+    [
+        ([], None, None, "slot", None, True),
+        ([_limit_event("five_hour")], None, None, "slot", "five_hour", False),
+        ([_limit_event("seven_day")], None, None, "slot", "seven_day", True),
+        (
+            [_limit_event("seven_day_overage_included")],
+            None, None, "model", "seven_day_overage_included", False,
+        ),
+        ([_limit_event("new_type")], None, None, "model", "new_type", True),
+        (
+            [_limit_event("five_hour", "allowed"), _limit_event("new_type")],
+            None, None, "model", "new_type", False,
+        ),
+        (
+            [_limit_event("five_hour"), _limit_event("new_type"), _limit_event("seven_day", "allowed")],
+            None, None, "model", "new_type", True,
+        ),
+        ([{"type": "rate_limit_event", "rate_limit_info": []}], None, None, "slot", None, False),
+        ([_limit_event("new_type", "allowed")], None, None, "slot", None, True),
+        ([_limit_event("new_type"), _limit_event("")], None, None, "slot", None, False),
+        ([_limit_event(123)], None, None, "slot", None, True),
+        ([], 110, "new_type", "model", "new_type", True),
+        ([], 110, None, "model", None, False),
+        ([], 90, "new_type", "slot", None, False),
+    ],
+)
+async def test_record_cooldown_scope_and_reason(
+    registry, monkeypatch, events, previous_until, previous_kind, scope, kind, estimated
+):
+    from types import SimpleNamespace
+
+    from ductor_bot.cli import slot_rotation
+    from ductor_bot.cli.claude_accounts import CooldownReason, SlotCooldownReasons
+
+    monkeypatch.setattr(slot_rotation, "time", SimpleNamespace(time=lambda: 100))
+    slot = "claude-a"
+    snapshot = SlotSnapshot(cooldowns={slot: 80})
+    if previous_until is not None:
+        snapshot.model_cooldowns[slot] = {"model-a": previous_until}
+    if previous_kind is not None:
+        snapshot.cooldown_reasons[slot] = SlotCooldownReasons(
+            models={"model-a": CooldownReason(previous_kind, not estimated)}
+        )
+    registry.save(snapshot)
+
+    await slot_rotation.record_cooldown(
+        registry, slot, 200, model="model-a", estimated=estimated, events=events
+    )
+    if scope == "model":
+        snapshot.model_cooldowns[slot] = {"model-a": 200}
+        snapshot.cooldown_reasons[slot] = SlotCooldownReasons(
+            models={"model-a": CooldownReason(kind, estimated)}
+        )
+    else:
+        snapshot.cooldowns[slot] = 200
+        snapshot.cooldown_reasons.setdefault(slot, SlotCooldownReasons()).slot = CooldownReason(
+            kind, estimated
+        )
+    snapshot.last_used = slot
+    assert registry.load() == snapshot
+
+
+@pytest.mark.parametrize(
+    ("slot_until", "model_until", "requested", "ready"),
+    [
+        (110, {}, "model-a", False),
+        (110, {}, "model-b", False),
+        (110, {}, "", False),
+        (0, {"model-a": 110}, "model-a", False),
+        (0, {"model-a": 110}, "model-b", True),
+        (0, {"model-a": 110}, "", True),
+        (0, {"": 110}, "", False),
+        (0, {"": 110}, "model-a", True),
+        (0, {"model-a": 90}, "model-a", True),
+    ],
+)
+async def test_hot_slots_respect_requested_model(
+    registry, monkeypatch, slot_until, model_until, requested, ready
+):
+    from types import SimpleNamespace
+
+    from ductor_bot.cli import slot_rotation
+
+    monkeypatch.setattr(slot_rotation, "time", SimpleNamespace(time=lambda: 100))
+    registry.save(SlotSnapshot(
+        cooldowns={"claude-a": slot_until},
+        model_cooldowns={"claude-a": model_until},
+    ))
+    assert await slot_rotation.hot_slots(
+        registry, ["claude-a", "claude-b"], model=requested
+    ) == (["claude-a", "claude-b"] if ready else ["claude-b"])

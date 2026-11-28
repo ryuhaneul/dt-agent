@@ -244,3 +244,58 @@ async def test_oneshot_auth_expiry_rotates_and_retries_exhausted_top(
         assert recovered.result_text == "ok"
         registry = SlotRegistry(home / ".cli-auth" / "_claude-slots.json")
         assert "claude-a" not in registry.load().auth_failures
+
+
+@pytest.mark.parametrize("driver", ["streaming", "non-streaming", "one-shot"])
+@pytest.mark.parametrize("probe", [False, True])
+@pytest.mark.parametrize("with_event", [False, True])
+async def test_rate_limit_event_reaches_all_cooldown_paths(
+    tmp_path, monkeypatch, driver, probe, with_event
+):
+    from dataclasses import replace
+    from pathlib import Path
+
+    from ductor_bot.cli.claude_accounts import CooldownReason, SlotCooldownReasons, state_file_path
+    from ductor_bot.cli.base import CLIConfig
+    from ductor_bot.cli.claude_provider import ClaudeCodeCLI
+    from tests.cli.test_claude_provider import _MODEL_LIMIT_EVENT, _collect_stream
+
+    home, control, calls = _install_slot_cli(tmp_path, monkeypatch)
+    slot = "claude-a"
+    model = "model-a"
+    settings = {"limited": [slot], "error": "Usage limit"}
+    if with_event:
+        settings["rate_limit_event"] = _MODEL_LIMIT_EVENT
+    control.write_text(json.dumps(settings))
+    registry = SlotRegistry(state_file_path(home))
+    accounts = [slot]
+    if probe:
+        registry.save(SlotSnapshot(auth_failures={slot: registry.credential_mtimes(slot)}))
+
+    if driver == "one-shot":
+        config = AgentConfig(ductor_home=str(home), provider="claude", claude_accounts=accounts)
+        exec_config = replace(resolve_cli_config(config, None), model=model)
+        await run_oneshot_task(
+            exec_config, "hello", TaskRunOptions(cwd=tmp_path, timeout_seconds=5, timeout_label="test")
+        )
+    else:
+        cli = ClaudeCodeCLI(CLIConfig(
+            model=model, ductor_home=home, working_dir=home, claude_accounts=accounts,
+        ))
+        if driver == "streaming":
+            await _collect_stream(cli)
+        else:
+            await cli.send("hello")
+
+    assert [Path(call["auth"]).name for call in _read_slot_calls(calls)] == [slot]
+    snapshot = registry.load()
+    if with_event:
+        assert slot not in snapshot.cooldowns
+        assert snapshot.model_cooldowns[slot][model] > time.time()
+        assert snapshot.cooldown_reasons[slot] == SlotCooldownReasons(
+            models={model: CooldownReason("seven_day_overage_included", True)}
+        )
+    else:
+        assert snapshot.cooldowns[slot] > time.time()
+        assert snapshot.model_cooldowns == {}
+        assert snapshot.cooldown_reasons[slot] == SlotCooldownReasons(slot=CooldownReason(None, True))

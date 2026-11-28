@@ -869,3 +869,112 @@ def test_subscription_failure_does_not_match_other_diagnostics(text):
     from ductor_bot.cli.claude_accounts import detect_auth_failure
 
     assert not detect_auth_failure(returncode=1, is_error=True, stderr=text, result=text)
+
+
+def test_model_cooldown_state_round_trip(tmp_path):
+    from ductor_bot.cli.claude_accounts import CooldownReason, SlotCooldownReasons
+
+    registry = SlotRegistry(tmp_path / "slots.json")
+    snapshot = SlotSnapshot(
+        cooldowns={"claude-a": 10.0},
+        last_used="claude-a",
+        model_cooldowns={"claude-a": {"": 20.0, "model-a": 30.0}},
+        cooldown_reasons={
+            "claude-a": SlotCooldownReasons(
+                slot=CooldownReason("five_hour"),
+                models={"model-a": CooldownReason("seven_day_overage_included", True)},
+            ),
+        },
+    )
+    registry.save(snapshot)
+    assert registry.load() == snapshot
+    assert json.loads(registry.state_path.read_text())["cooldown_reasons"] == {
+        "claude-a": {
+            "slot": {"limit_type": "five_hour", "estimated": False},
+            "models": {
+                "model-a": {"limit_type": "seven_day_overage_included", "estimated": True},
+            },
+        },
+    }
+
+    registry.state_path.write_text(json.dumps({"cooldowns": {"claude-a": 10.0}}))
+
+    def update(state):
+        state.last_used = "claude-a"
+        state.model_cooldowns["claude-a"] = {}
+        state.cooldown_reasons["claude-a"] = SlotCooldownReasons()
+
+    registry.update(update)
+    assert json.loads(registry.state_path.read_text()) == {
+        "cooldowns": {"claude-a": 10.0},
+        "last_used": "claude-a",
+    }
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "model-table",
+        "slot-table",
+        "model-key",
+        "string-epoch",
+        "infinite-epoch",
+        "overflowing-epoch",
+        "limit-type",
+        "estimated",
+        "unpaired-reasons",
+    ],
+)
+def test_model_cooldown_state_skips_invalid_entries(tmp_path, monkeypatch, invalid):
+    from ductor_bot.cli.claude_accounts import CooldownReason, SlotCooldownReasons
+
+    registry = SlotRegistry(tmp_path / "slots.json")
+    valid_reason = {"limit_type": "seven_day_overage_included", "estimated": False}
+    raw = {
+        "cooldowns": {"claude-a": 10},
+        "model_cooldowns": {"claude-a": {"model-a": 20}},
+        "cooldown_reasons": {
+            "claude-a": {
+                "slot": {"limit_type": None, "estimated": True},
+                "models": {"model-a": valid_reason},
+            },
+        },
+    }
+    expected_models = {"claude-a": {"model-a": 20.0}}
+    expected_reasons = {
+        "claude-a": SlotCooldownReasons(
+            CooldownReason(None, True),
+            {"model-a": CooldownReason("seven_day_overage_included")},
+        )
+    }
+
+    if invalid == "model-table":
+        raw["model_cooldowns"] = []
+        expected_models.clear()
+        expected_reasons["claude-a"].models.clear()
+    elif invalid == "slot-table":
+        raw["model_cooldowns"]["claude-b"] = []
+    elif invalid == "model-key":
+        raw["model_cooldowns"]["claude-a"][1] = 30
+    elif invalid in {"string-epoch", "infinite-epoch", "overflowing-epoch"}:
+        epochs = {"string-epoch": "30", "infinite-epoch": float("inf"), "overflowing-epoch": 10**400}
+        raw["model_cooldowns"]["claude-a"]["model-b"] = epochs[invalid]
+    elif invalid in {"limit-type", "estimated"}:
+        raw["model_cooldowns"]["claude-a"]["model-b"] = 30
+        expected_models["claude-a"]["model-b"] = 30.0
+        field = "limit_type" if invalid == "limit-type" else "estimated"
+        raw["cooldown_reasons"]["claude-a"]["models"]["model-b"] = {**valid_reason, field: 1}
+    else:
+        raw["cooldown_reasons"]["claude-b"] = {"slot": valid_reason}
+        raw["cooldown_reasons"]["claude-a"]["models"]["model-b"] = valid_reason
+
+    if invalid == "model-key":
+        # JSON object keys are strings after decoding.
+        monkeypatch.setattr(registry, "_read_state", lambda **_: raw)
+    else:
+        registry.state_path.write_text(json.dumps(raw))
+
+    snapshot = registry.load()
+    assert snapshot.cooldowns == {"claude-a": 10.0}
+    assert snapshot.model_cooldowns == expected_models
+    assert snapshot.cooldown_reasons == expected_reasons
