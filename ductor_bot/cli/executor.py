@@ -410,8 +410,6 @@ async def _stream_with_timeout(
         loop = asyncio.get_running_loop()
         deadline = loop.time() + spec.timeout_seconds if spec.timeout_seconds is not None else None
         while True:
-            if deadline is not None and loop.time() >= deadline:
-                raise TimeoutError
             async with asyncio.timeout_at(deadline):
                 line_bytes = await process.stdout.readline()  # type: ignore[union-attr]
                 if not line_bytes:
@@ -422,9 +420,6 @@ async def _stream_with_timeout(
             logger.debug("Stream line: %s", line[:120])
             async for event in line_handler(line):
                 yield event
-                # Count consumer time without cancelling the consumer.
-                if deadline is not None and loop.time() >= deadline:
-                    raise TimeoutError
 
 
 async def _stream_with_controller(
@@ -444,17 +439,8 @@ async def _stream_with_controller(
     deadline = loop.time() + tc.timeout_seconds
     stdout_finished = False
 
-    def check_deadline(error: TimeoutError | None = None) -> None:
-        nonlocal deadline
-        if error is None and loop.time() < deadline:
-            return
-        if stdout_finished or not tc.try_extend():
-            raise error if error is not None else TimeoutError()
-        deadline = loop.time() + tc.activity_extension_seconds
-
     try:
         while True:
-            check_deadline()
             try:
                 async with asyncio.timeout_at(deadline):
                     line_bytes = await process.stdout.readline()  # type: ignore[union-attr]
@@ -463,16 +449,17 @@ async def _stream_with_controller(
                         if stderr_drain is not None:
                             await asyncio.shield(stderr_drain)
                         return
-            except TimeoutError as error:
-                check_deadline(error)
-                continue
+            except TimeoutError:
+                if not stdout_finished and tc.try_extend():
+                    deadline = loop.time() + tc.activity_extension_seconds
+                    continue
+                raise
 
             tc.record_activity()
             line = line_bytes.decode(errors="replace").rstrip()
             logger.debug("Stream line: %s", line[:120])
             async for event in line_handler(line):
                 yield event
-                check_deadline()
     finally:
         if warning_task and not warning_task.done():
             warning_task.cancel()

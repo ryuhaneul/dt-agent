@@ -131,7 +131,7 @@ Timeout behavior in current production paths:
 
 - provider wrappers accept both `timeout_seconds` and `timeout_controller`, and pass both into executor helpers.
 - `SubprocessSpec.timeout_controller` is used when orchestrator flows build a controller (`flows._make_timeout_controller`), including foreground, foreground named-session/follow-up and heartbeat execution.
-- when no controller is supplied, the executor uses a fixed timeout. Streaming read deadlines include time spent in event callbacks and are checked when control returns to the stream.
+- when no controller is supplied, the executor uses a fixed timeout. Streaming read deadlines include time spent in event callbacks. The stream delivers output already available and applies the deadline when it has to wait for more output.
 - timeout-only paths include cron/webhook one-shot runs, background `/session` workers and inter-agent turns. Task-result/task-question/session-injection turns also use timeout-only execution.
 
 Status-callback nuance:

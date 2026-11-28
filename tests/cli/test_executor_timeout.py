@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing, suppress
@@ -328,7 +329,7 @@ async def test_stream_timeout_during_event_handling(
         exec_cmd=[
             sys.executable,
             "-c",
-            "import threading; print('first\\nsecond', flush=True); threading.Event().wait()",
+            "import threading; print('first', flush=True); threading.Event().wait()",
         ],
         use_cwd=None,
         prompt="",
@@ -365,9 +366,19 @@ async def test_stream_extends_timeout_during_event_handling(
         TimeoutConfig(timeout_seconds=1, activity_extension=10, max_extensions=1)
     )
     process = _make_process([b"first\n", b"second\n", b"third\n"])
+    read_line = process.stdout.readline
 
+    async def wait_once() -> bytes:
+        if process.stdout.readline.await_count == 2:
+            await asyncio.Event().wait()
+        return await read_line()
+
+    process.stdout.readline = AsyncMock(side_effect=wait_once)
     with patch.object(controller, "try_extend", wraps=controller.try_extend) as try_extend:
-        async with aclosing(_stream_with_controller(process, controller, _line_handler)) as stream:
+        async with (
+            asyncio.timeout(5),
+            aclosing(_stream_with_controller(process, controller, _line_handler)) as stream,
+        ):
             first = await anext(stream)
             await expire_during_callback()
             remaining = [event.subtype async for event in stream]
@@ -448,6 +459,14 @@ async def test_gemini_timeout_during_event_handling(
         },
     )
     process = _make_process([line.encode() + b"\n"])
+    read_line = process.stdout.readline
+
+    async def wait_for_more_output() -> bytes:
+        if process.stdout.readline.await_count > 1:
+            await asyncio.Event().wait()
+        return await read_line()
+
+    process.stdout.readline = AsyncMock(side_effect=wait_for_more_output)
     process.stdin = None
     process.wait = AsyncMock()
     registry = ProcessRegistry()
@@ -463,18 +482,194 @@ async def test_gemini_timeout_during_event_handling(
         else None
     )
 
-    async with aclosing(
-        cli.send_streaming("test", timeout_seconds=1, timeout_controller=controller)
-    ) as stream:
+    async with (
+        asyncio.timeout(5),
+        aclosing(
+            cli.send_streaming("test", timeout_seconds=1, timeout_controller=controller)
+        ) as stream,
+    ):
         first = await anext(stream)
         assert isinstance(first, AssistantTextDelta)
         assert first.text == "first"
         await expire_during_callback()
         events = [event async for event in stream]
 
-    (result,) = events
+    second, result = events
+    assert isinstance(second, AssistantTextDelta)
+    assert second.text == "second"
     assert isinstance(result, ResultEvent)
     assert result.result == "Timeout"
     assert result.is_error
     process.wait.assert_awaited_once()
     assert 1 not in registry._processes
+
+
+@pytest.mark.parametrize("managed", [False, True], ids=["plain", "controller"])
+async def test_stream_timeout_drains_paused_stdout_after_callback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stream_children: list[asyncio.subprocess.Process],
+    expire_during_callback: Callable[[], Awaitable[None]],
+    managed: bool,
+) -> None:
+    registry = ProcessRegistry()
+    config = CLIConfig(ductor_home=tmp_path, chat_id=1, process_registry=registry)
+    controller = (
+        TimeoutController(TimeoutConfig(timeout_seconds=1, extend_on_activity=False))
+        if managed
+        else None
+    )
+    release_stdout = asyncio.Event()
+    feed_stdin = executor._feed_streaming_stdin
+
+    async def feed_after_first_event(process: asyncio.subprocess.Process, spec: SubprocessSpec):
+        await release_stdout.wait()
+        await feed_stdin(process, spec)
+
+    monkeypatch.setattr(executor, "_feed_streaming_stdin", feed_after_first_event)
+    spec = SubprocessSpec(
+        exec_cmd=[
+            sys.executable,
+            "-c",
+            (
+                "import sys, threading\n"
+                "print('first', flush=True)\n"
+                "sys.stdin.read()\n"
+                "line = b'x' * 65535 + b'\\n'\n"
+                "for _ in range(128): sys.stdout.buffer.write(line)\n"
+                "print('last', flush=True)\n"
+                "threading.Event().wait()\n"
+            ),
+        ],
+        use_cwd=None,
+        prompt="",
+        timeout_seconds=1,
+        timeout_controller=controller,
+        stdin_text="release",
+    )
+
+    try:
+        async with (
+            asyncio.timeout(3),
+            aclosing(run_streaming_subprocess(config, spec, _line_handler)) as stream,
+        ):
+            assert (await anext(stream)).subtype == "first"
+            (process,) = stream_children
+            stdout = process.stdout
+            assert stdout is not None
+            transport = stdout._transport
+            paused = asyncio.Event()
+            pause_reading = transport.pause_reading
+
+            def observe_pause():
+                pause_reading()
+                paused.set()
+
+            monkeypatch.setattr(transport, "pause_reading", observe_pause)
+            release_stdout.set()
+            await paused.wait()
+            assert stdout._paused
+            buffered_lines = stdout._buffer.count(b"\n")
+            assert buffered_lines == 129
+            await expire_during_callback()
+
+            lines = 0
+            results: list[ResultEvent] = []
+            async for event in stream:
+                if isinstance(event, ResultEvent):
+                    results.append(event)
+                else:
+                    lines += 1
+
+        assert lines == buffered_lines
+        (result,) = results
+        assert result.result == "__TIMEOUT__1"
+        assert result.is_error
+        assert process.returncode is not None
+        assert 1 not in registry._processes
+    finally:
+        # Let asyncio close the paused pipe even when the watchdog fails the test.
+        for child in stream_children:
+            if child.returncode is None:
+                with suppress(ProcessLookupError):
+                    child.kill()
+            if child.stdout is not None:
+                await child.stdout.read()
+            await child.wait()
+
+
+@pytest.mark.parametrize("managed", [False, True], ids=["plain", "controller"])
+async def test_stream_reaches_eof_after_callback_deadline_without_killing(
+    tmp_path: Path,
+    stream_children: list[asyncio.subprocess.Process],
+    expire_during_callback: Callable[[], Awaitable[None]],
+    managed: bool,
+) -> None:
+    registry = ProcessRegistry()
+    config = CLIConfig(ductor_home=tmp_path, chat_id=1, process_registry=registry)
+    controller = (
+        TimeoutController(TimeoutConfig(timeout_seconds=1, extend_on_activity=False))
+        if managed
+        else None
+    )
+    spec = SubprocessSpec(
+        exec_cmd=[sys.executable, "-c", "print('first', flush=True)"],
+        use_cwd=None,
+        prompt="",
+        timeout_seconds=1,
+        timeout_controller=controller,
+    )
+
+    with patch.object(executor, "force_kill_process_tree") as kill:
+        async with (
+            asyncio.timeout(5),
+            aclosing(run_streaming_subprocess(config, spec, _line_handler)) as stream,
+        ):
+            assert (await anext(stream)).subtype == "first"
+            (process,) = stream_children
+            assert await process.wait() == 0
+            await expire_during_callback()
+            events = [event async for event in stream]
+
+    kill.assert_not_called()
+    assert events == []
+    assert 1 not in registry._processes
+
+
+@pytest.mark.parametrize("mode", ["plain", "controller", "extend"])
+async def test_gemini_stream_abort_takes_precedence_over_callback_deadline(
+    caplog: pytest.LogCaptureFixture,
+    expire_during_callback: Callable[[], Awaitable[None]],
+    mode: str,
+) -> None:
+    process = _make_process([b'{"type":"message","role":"model","content":"first"}\n'])
+    state = gemini_provider._GeminiStreamState(last_session_id=None)
+    aborted = asyncio.Event()
+    controller = TimeoutController(
+        TimeoutConfig(timeout_seconds=1, extend_on_activity=mode == "extend")
+    )
+    stream = (
+        gemini_provider._stream_events_plain(
+            process, state, timeout_seconds=1, is_aborted=aborted.is_set
+        )
+        if mode == "plain"
+        else gemini_provider._stream_events_with_controller(
+            process, state, timeout_controller=controller, is_aborted=aborted.is_set
+        )
+    )
+
+    with (
+        patch.object(controller, "try_extend", wraps=controller.try_extend) as try_extend,
+        caplog.at_level(logging.INFO, logger=gemini_provider.__name__),
+    ):
+        async with aclosing(stream):
+            first = await anext(stream)
+            assert isinstance(first, AssistantTextDelta)
+            assert first.text == "first"
+            aborted.set()
+            await expire_during_callback()
+            events = [event async for event in stream]
+
+    try_extend.assert_not_called()
+    assert events == []
+    assert "Gemini streaming aborted by user" in caplog.messages
