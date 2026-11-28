@@ -278,6 +278,16 @@ async def _cleanup_interrupted_stream(
         await process.communicate()
 
 
+async def _finish_timed_out_stream(
+    process: asyncio.subprocess.Process, stdout: asyncio.StreamReader
+) -> None:
+    if process.returncode is None:
+        force_kill_process_tree(process.pid)
+        # A paused stdout pipe needs to observe EOF before wait can finish.
+        await stdout.read()
+    await process.wait()
+
+
 async def run_streaming_subprocess(
     config: CLIConfig,
     spec: SubprocessSpec,
@@ -352,8 +362,7 @@ async def run_streaming_subprocess(
                 await await_process_cleanup(_terminate_stream_group(process))
                 group_terminated = True
             else:
-                force_kill_process_tree(process.pid)
-                await process.wait()
+                await _finish_timed_out_stream(process, process.stdout)
             logger.warning("%s stream timed out after %.0fs", provider_label, timeout_s)
             yield ResultEvent(
                 type="result",
@@ -388,6 +397,16 @@ async def run_streaming_subprocess(
 # ---------------------------------------------------------------------------
 
 
+def check_stream_deadline(
+    process: asyncio.subprocess.Process,
+    deadline: float | None,
+    loop: asyncio.AbstractEventLoop,
+) -> None:
+    """Apply an expired deadline before reading if the CLI is still running."""
+    if deadline is not None and loop.time() >= deadline and process.returncode is None:
+        raise TimeoutError
+
+
 async def _stream_with_timeout(
     process: asyncio.subprocess.Process,
     spec: SubprocessSpec,
@@ -410,6 +429,7 @@ async def _stream_with_timeout(
         loop = asyncio.get_running_loop()
         deadline = loop.time() + spec.timeout_seconds if spec.timeout_seconds is not None else None
         while True:
+            check_stream_deadline(process, deadline, loop)
             async with asyncio.timeout_at(deadline):
                 line_bytes = await process.stdout.readline()  # type: ignore[union-attr]
                 if not line_bytes:
@@ -442,6 +462,7 @@ async def _stream_with_controller(
     try:
         while True:
             try:
+                check_stream_deadline(process, deadline, loop)
                 async with asyncio.timeout_at(deadline):
                     line_bytes = await process.stdout.readline()  # type: ignore[union-attr]
                     if not line_bytes:

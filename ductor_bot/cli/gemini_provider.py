@@ -21,7 +21,7 @@ from ductor_bot.cli.base import (
     _feed_stdin_and_close,
     format_cli_cmd,
 )
-from ductor_bot.cli.executor import await_process_cleanup, effective_limit
+from ductor_bot.cli.executor import await_process_cleanup, check_stream_deadline, effective_limit
 from ductor_bot.cli.gemini_events import extract_result_text, extract_text, parse_gemini_stream_line
 from ductor_bot.cli.gemini_utils import (
     create_system_prompt_file,
@@ -266,7 +266,9 @@ class GeminiCLI(BaseCLI):
                         session_id=state.last_session_id,
                     )
             finally:
-                stderr_bytes = await _finish_stream_process(process, stderr_task)
+                stderr_bytes = await _finish_stream_process(
+                    process, stderr_task, timed_out=timed_out
+                )
                 self._untrack_process(reg, tracked)
 
             final_event = _build_stream_exit_event(
@@ -410,6 +412,7 @@ async def _stream_events_plain(
             logger.info("Gemini streaming aborted by user")
             return
 
+        check_stream_deadline(process, deadline, loop)
         async with asyncio.timeout_at(deadline):
             line_bytes = await process.stdout.readline()
         if not line_bytes:
@@ -442,6 +445,7 @@ async def _stream_events_with_controller(
     try:
         while not is_aborted():
             try:
+                check_stream_deadline(process, deadline, loop)
                 async with asyncio.timeout_at(deadline):
                     line_bytes = await process.stdout.readline()
             except TimeoutError:
@@ -473,10 +477,14 @@ async def _stream_events_with_controller(
 async def _finish_stream_process(
     process: asyncio.subprocess.Process,
     stderr_task: asyncio.Task[bytes],
+    *,
+    timed_out: bool,
 ) -> bytes:
     """Ensure process shutdown and return collected stderr."""
     if process.returncode is None:
         force_kill_process_tree(process.pid)
+        if timed_out and process.stdout is not None:
+            await process.stdout.read()
     await process.wait()
     return await stderr_task
 
