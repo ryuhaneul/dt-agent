@@ -383,9 +383,11 @@ class TestOnRestart:
         sentinel_kwargs = mock_sentinel.call_args
         assert sentinel_kwargs[0][0] == 77
 
-    @pytest.mark.parametrize("write_fails", [False, True], ids=["success", "failure"])
-    async def test_restart_marks_shutdown_only_when_stopping(
-        self, tmp_path: Path, write_fails: bool
+    @pytest.mark.parametrize(
+        "failure", [None, "prepare", "send"], ids=["success", "prepare-fails", "send-fails"]
+    )
+    async def test_restart_marks_shutdown_before_sending_response(
+        self, tmp_path: Path, failure: str | None
     ) -> None:
         from ductor_bot.infra.restart import (
             EXIT_RESTART,
@@ -400,9 +402,12 @@ class TestOnRestart:
         orch = Orchestrator(tg._config, DuctorPaths(tmp_path))
         tg._orchestrator = orch
         original_exit_code = tg._exit_code
+        marked_at_send: list[bool] = []
 
         async def send(*_args: object) -> None:
-            assert not orch.inflight_tracker.shutting_down
+            marked_at_send.append(orch.inflight_tracker.shutting_down)
+            if failure == "send":
+                raise RuntimeError("Restart response delivery failed")
 
         async def stop() -> None:
             assert orch.inflight_tracker.shutting_down
@@ -414,15 +419,17 @@ class TestOnRestart:
         register_restart_hook(tmp_path, lambda: begin_shutdown(orch))
         try:
             message = _make_message(chat_id=77)
-            if write_fails:
+            if failure == "prepare":
                 (tmp_path / "restart-sentinel.json").mkdir()
                 with pytest.raises(IsADirectoryError):
                     await tg._on_restart(message)
                 assert not orch.inflight_tracker.shutting_down
                 assert tg._exit_code == original_exit_code
+                tg._send_command_response.assert_not_awaited()
                 tg._dp.stop_polling.assert_not_awaited()
             else:
                 await tg._on_restart(message)
+                assert marked_at_send == [True]
                 tg._dp.stop_polling.assert_awaited_once()
         finally:
             unregister_restart_hook(tmp_path)
