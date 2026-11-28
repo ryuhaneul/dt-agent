@@ -22,6 +22,7 @@ from ductor_bot.orchestrator.flows import (
     normal,
     normal_streaming,
 )
+from ductor_bot.orchestrator.lifecycle import begin_shutdown
 from ductor_bot.orchestrator.registry import OrchestratorResult
 from ductor_bot.session import SessionData
 from ductor_bot.session.key import SessionKey
@@ -823,6 +824,44 @@ async def test_named_session_unsuccessful_turn_persists_idle(
     (saved,) = json.loads(path.read_text(encoding="utf-8"))["sessions"]
     assert saved["status"] == "idle"
     assert saved["message_count"] == 1
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["nonstreaming", "streaming"])
+@pytest.mark.parametrize("cancel", [False, True], ids=["cli-error", "cancelled"])
+async def test_named_turn_during_shutdown_remains_recoverable(
+    orch: Orchestrator, streaming: bool, cancel: bool
+) -> None:
+    ns = orch._named_sessions.create(1, "claude", "opus", "Setup")
+    orch._named_sessions.update_after_response(1, ns.name, "sess-named")
+    key = SessionKey(chat_id=1)
+    flow = named_session_streaming if streaming else named_session_flow
+    execute = orch._cli_service.execute_streaming if streaming else orch._cli_service.execute
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def wait_for_reply(*_args, **_kwargs):
+        started.set()
+        await release.wait()
+        return _mock_response(is_error=True, result="CLI stopped")
+
+    execute.side_effect = wait_for_reply
+    prompt = "Recover this follow-up"
+    task = asyncio.create_task(flow(orch, key, ns.name, prompt))
+    await asyncio.wait_for(started.wait(), timeout=2)
+    begin_shutdown(orch)
+    if cancel:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        release.set()
+        result = await asyncio.wait_for(task, timeout=2)
+        assert "CLI stopped" in result.text
+
+    path = orch.paths.named_sessions_path
+    (saved,) = json.loads(path.read_text(encoding="utf-8"))["sessions"]
+    assert saved["status"] == "running"
+    (recovered,) = NamedSessionRegistry(path).pop_recovered_running()
+    assert (recovered.name, recovered.last_prompt) == (ns.name, prompt)
 
 
 async def test_named_session_late_aborted_reply_preserves_ended(orch: Orchestrator) -> None:

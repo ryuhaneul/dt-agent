@@ -1069,7 +1069,8 @@ async def _named_flow_turn(
         )
         return OrchestratorResult(text=f"{tag}{response.result}")
     finally:
-        orch._named_sessions.mark_idle_if_running(key.chat_id, session_name, running_owner)
+        if not orch._inflight_tracker.shutting_down:
+            orch._named_sessions.mark_idle_if_running(key.chat_id, session_name, running_owner)
 
 
 async def named_session_streaming(  # noqa: PLR0913
@@ -1188,7 +1189,8 @@ async def _named_streaming_turn(  # noqa: PLR0913
         )
         return OrchestratorResult(text=f"{tag}{response.result}")
     finally:
-        orch._named_sessions.mark_idle_if_running(key.chat_id, session_name, running_owner)
+        if not orch._inflight_tracker.shutting_down:
+            orch._named_sessions.mark_idle_if_running(key.chat_id, session_name, running_owner)
 
 
 # ---------------------------------------------------------------------------
