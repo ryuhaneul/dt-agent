@@ -1279,7 +1279,10 @@ class AgentSupervisor:
                 logger.warning("Main stack shutdown failed (%s)", type(exc).__name__)
 
         if self._bus:
+            from ductor_bot.orchestrator.lifecycle import unregister_session_gates
+
             self._bus.unregister("main")
+            unregister_session_gates(self._bus.gates)
 
         # Stop task hub
         if self._task_hub:

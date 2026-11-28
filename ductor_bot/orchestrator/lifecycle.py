@@ -34,9 +34,11 @@ def register_session_gates(home: Path, gates: SessionGateRegistry) -> None:
     _session_gates_by_home[home] = gates
 
 
-def unregister_session_gates(home: Path) -> None:
-    """Drop the session gates registration for *home*."""
-    _session_gates_by_home.pop(home, None)
+def unregister_session_gates(gates: SessionGateRegistry) -> None:
+    """Remove all home registrations for these bus session gates."""
+    for home, registered_gates in list(_session_gates_by_home.items()):
+        if registered_gates is gates:
+            del _session_gates_by_home[home]
 
 
 async def create_orchestrator(
@@ -221,7 +223,6 @@ async def shutdown(orch: Orchestrator, budget: ShutdownBudget | None = None) -> 
     budget = budget or ShutdownBudget()
     begin_shutdown(orch)
     unregister_restart_hook(orch.paths.ductor_home)
-    unregister_session_gates(orch.paths.ductor_home)
     await run_pre_shutdown_hooks(orch, budget)
     killed = await orch._process_registry.kill_all_active(budget)
     if killed:

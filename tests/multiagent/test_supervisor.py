@@ -355,9 +355,47 @@ class TestStartSubAgent:
 
         assert "sub1" not in supervisor._stacks
 
+    async def test_passes_bus_session_gates_to_stack_creation(
+        self, supervisor: AgentSupervisor
+    ) -> None:
+        from ductor_bot.multiagent.bus import InterAgentBus
+
+        bus = InterAgentBus()
+        supervisor._bus = bus
+        sub_cfg = SubAgentConfig(name="sub1", telegram_token="tok:1")
+
+        with patch(
+            "ductor_bot.multiagent.supervisor.AgentStack.create",
+            side_effect=RuntimeError("boom"),
+        ) as create:
+            await supervisor._start_sub_agent(sub_cfg)
+
+        assert create.await_args.kwargs["session_gates"] is bus.gates
+
 
 class TestStopAll:
     """Test stop_all() ordered shutdown."""
+
+    async def test_unregisters_bus_session_gates(
+        self, supervisor: AgentSupervisor, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from ductor_bot.multiagent.bus import InterAgentBus
+        from ductor_bot.orchestrator import lifecycle
+
+        bus = InterAgentBus()
+        supervisor._bus = bus
+        main_stack = MagicMock()
+        main_stack.shutdown = AsyncMock()
+        supervisor._stacks["main"] = main_stack
+        bus.register("main", main_stack)
+
+        monkeypatch.setattr(lifecycle, "_session_gates_by_home", {})
+        lifecycle.register_session_gates(tmp_path, bus.gates)
+        lifecycle.register_session_gates(tmp_path / "worker", bus.gates)
+
+        await supervisor.stop_all()
+
+        assert lifecycle._session_gates_by_home == {}
 
     async def test_stops_sub_agents_before_main(self, supervisor: AgentSupervisor) -> None:
         """Sub-agents are stopped before the main agent."""
