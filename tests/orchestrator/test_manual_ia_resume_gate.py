@@ -327,6 +327,55 @@ async def test_without_gates_an_inter_agent_session_keeps_the_old_rejection(
     assert reply.text == t("session.still_running", name=ns.name)
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_foreground_named_turns_recheck_running_after_auth(
+    orch: Orchestrator, monkeypatch: pytest.MonkeyPatch, streaming: bool
+) -> None:
+    ns = orch._named_sessions.create(CHAT, "claude", "opus", "initial")
+    orch._named_sessions.update_after_response(CHAT, ns.name, "initial-id")
+    both_checking_auth = asyncio.Event()
+    release_auth = asyncio.Event()
+    auth_calls = 0
+
+    async def check_auth(_orch: Orchestrator, _provider: str) -> None:
+        nonlocal auth_calls
+        auth_calls += 1
+        if auth_calls == 2:
+            both_checking_auth.set()
+        await release_auth.wait()
+
+    monkeypatch.setattr("ductor_bot.orchestrator.flows._user_auth_warning", check_auth)
+    first_cli = orch.test_cli.gate("first")
+    second_cli = orch.test_cli.gate("second")
+    flow = named_session_streaming if streaming else named_session_flow
+    first = asyncio.create_task(flow(orch, SessionKey.telegram(CHAT, 1), ns.name, "first"))
+    second = asyncio.create_task(flow(orch, SessionKey.telegram(CHAT, 2), ns.name, "second"))
+    try:
+        await asyncio.wait_for(both_checking_auth.wait(), 5)
+        release_auth.set()
+        await _until(lambda: first.done() or second.done() or len(orch.test_cli.calls) == 2)
+    finally:
+        release_auth.set()
+        first_cli.set()
+        second_cli.set()
+        replies = await asyncio.gather(first, second)
+
+    assert len(orch.test_cli.calls) == 1
+    assert sum(reply.text == t("session.still_running", name=ns.name) for reply in replies) == 1
+
+
+async def test_gated_foreground_named_turn_accepts_running_status(orch: Orchestrator) -> None:
+    gates = _gates(orch)
+    ns = _session(orch)
+    orch._named_sessions.mark_running(CHAT, ns.name, "queued background follow-up")
+
+    reply = await named_session_flow(orch, KEY, ns.name, "manual")
+
+    assert "done manual" in reply.text
+    assert orch.test_cli.calls == [("manual", "sid-0")]
+    assert _clean(gates)
+
+
 # -- background resumes -------------------------------------------------------------------
 
 
@@ -360,6 +409,39 @@ async def _drain(bg) -> None:
     if tasks:
         await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 3)
     await _settle()
+
+
+async def test_foreground_named_turn_yields_to_background_submitted_during_auth(
+    orch: Orchestrator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ns = orch._named_sessions.create(CHAT, "claude", "opus", "initial")
+    orch._named_sessions.update_after_response(CHAT, ns.name, "initial-id")
+    checking_auth = asyncio.Event()
+    release_auth = asyncio.Event()
+
+    async def check_auth(_orch: Orchestrator, _provider: str) -> None:
+        checking_auth.set()
+        await release_auth.wait()
+
+    monkeypatch.setattr("ductor_bot.orchestrator.flows._user_auth_warning", check_auth)
+    bg, _results, _view = _bg(orch)
+    finish_background = orch.test_cli.gate("background")
+    foreground = asyncio.create_task(named_session_flow(orch, KEY, ns.name, "foreground"))
+    try:
+        await asyncio.wait_for(checking_auth.wait(), 5)
+        orch.submit_named_followup_bg(CHAT, ns.name, "background", 1, None)
+        await _until(lambda: orch.test_cli.calls == [("background", "initial-id")])
+        release_auth.set()
+
+        reply = await asyncio.wait_for(foreground, 5)
+        assert reply.text == t("session.still_running", name=ns.name)
+        assert orch.test_cli.calls == [("background", "initial-id")]
+        assert ns.last_prompt == "background"
+    finally:
+        release_auth.set()
+        finish_background.set()
+        await asyncio.gather(foreground, return_exceptions=True)
+        await _drain(bg)
 
 
 async def test_background_resume_queues_and_stores_before_the_place_is_returned(
