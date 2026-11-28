@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import os
 from pathlib import Path
@@ -153,7 +154,12 @@ def _toggle_warning(folder: Path, inventory: set[str] | None) -> dict[str, objec
 
 def _detail(tasks: Path, job: dict[str, Any], inventory: set[str] | None) -> dict[str, Any]:
     folder = _folder(tasks, job)
-    size, original = definitions.read_description(folder / "TASK_DESCRIPTION.md", VIEW_LIMIT)
+    try:
+        size, original = definitions.read_description(folder / "TASK_DESCRIPTION.md", VIEW_LIMIT)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise KeyError(job["id"]) from exc
+        raise
     detail: dict[str, Any] = {
         "content_size": size,
         "content_editable": size <= definitions.BODY_LIMIT,

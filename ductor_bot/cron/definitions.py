@@ -10,6 +10,7 @@ import shlex
 import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from stat import S_ISREG
 from typing import Any, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -322,16 +323,74 @@ def _python(source: str) -> set[str]:
     return names
 
 
+_SHELL_SPECIAL = re.compile(r"""[ \t\r\n#'"\\]""")
+_DOUBLE_QUOTE_SPECIAL = re.compile(r'["\\]')
+
+
+def _read_shell_quote(line: str, quote: str, start: int) -> tuple[str, int]:
+    if quote == "'":
+        closing = line.find("'", start)
+        if closing == -1:
+            raise ValueError("No closing quotation")
+        return line[start:closing], closing + 1
+
+    parts: list[str] = []
+    while match := _DOUBLE_QUOTE_SPECIAL.search(line, start):
+        end = match.start()
+        parts.append(line[start:end])
+        if line[end] == '"':
+            return "".join(parts), end + 1
+        start = end + 2
+        if start > len(line):
+            raise ValueError("No escaped character")
+        # POSIX shlex only removes a backslash before a double quote or another backslash.
+        escaped = line[end + 1]
+        parts.append(escaped if escaped in ('"', "\\") else line[end:start])
+    raise ValueError("No closing quotation")
+
+
+def _split_shell_line(line: str) -> list[str]:
+    """Match POSIX shlex.split with comments, processing ordinary text in runs."""
+    words: list[str] = []
+    parts: list[str] = []
+    start = 0
+    while match := _SHELL_SPECIAL.search(line, start):
+        end = match.start()
+        if end > start:
+            parts.append(line[start:end])
+        marker = line[end]
+        start = end + 1
+        if marker in ("'", '"'):
+            quoted, start = _read_shell_quote(line, marker, start)
+            parts.append(quoted)
+        elif marker == "\\":
+            if start == len(line):
+                raise ValueError("No escaped character")
+            parts.append(line[start])
+            start += 1
+        else:
+            if parts:
+                words.append("".join(parts))
+                parts.clear()
+            if marker == "#":
+                newline = line.find("\n", start)
+                start = len(line) if newline == -1 else newline + 1
+    if start < len(line):
+        parts.append(line[start:])
+    if parts:
+        words.append("".join(parts))
+    return words
+
+
 def _commands(source: str) -> set[str]:  # noqa: C901, PLR0912 -- moved CLI scanner
     names: set[str] = set()
     for line in source.splitlines():
-        # shlex is quadratic in token length; long lines only get the reference check.
-        words = []
-        if len(line) <= 4096:
-            try:
-                words = shlex.split(line, comments=True)
-            except ValueError:
-                continue
+        try:
+            words = (
+                shlex.split(line, comments=True) if len(line) <= 4096 else _split_shell_line(line)
+            )
+        except ValueError:
+            continue
         initial = (
             words[1:] if words and words[0] in {"export", "readonly", "local", "declare"} else words
         )
@@ -363,13 +422,16 @@ def _commands(source: str) -> set[str]:  # noqa: C901, PLR0912 -- moved CLI scan
 
 def read_description(path: Path, limit: int) -> tuple[int, bytes | None]:
     """Return the byte size and read the description only within the limit."""
-    size = path.stat().st_size
-    if size > limit:
-        return size, None
-    with path.open("rb") as stream:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not S_ISREG(info.st_mode):
+            raise OSError("Task description must be a regular file")
+        if info.st_size > limit:
+            return info.st_size, None
         original = stream.read(limit)
         if len(original) == limit:
-            size = os.fstat(stream.fileno()).st_size
+            size = os.fstat(fd).st_size
             if size > limit:
                 return size, None
     return len(original), original

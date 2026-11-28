@@ -200,8 +200,11 @@ export function initCron(getTopic) {
       const state = await api(`${jobPath(id)}/toggle`, { method: 'POST', body: { enabled: !job.enabled } });
       if (!alive(generation)) return;
       jobs = jobs.map(entry => entry.id === id ? state.job : entry);
-      if (selected?.id === id) selected = { ...selected, ...state.job, secret_warning: state.secret_warning };
-      render();
+      if (view === 'detail' && selected?.id === id) await select(id);
+      else {
+        if (selected?.id === id) selected = { ...selected, ...state.job, secret_warning: state.secret_warning };
+        render();
+      }
     } catch { if (alive(generation)) error('error.generic'); }
     finally { if (alive(generation)) setBusy(false); }
   }

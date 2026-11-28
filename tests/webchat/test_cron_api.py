@@ -139,7 +139,7 @@ async def test_detail_omits_content_above_view_limit(api, monkeypatch):
     (folder / "scripts/job.py").write_text('load_secrets("SCRIPT_TOKEN")\n')
 
     with monkeypatch.context() as patch:
-        forbid_opening_description(patch, body)
+        forbid_reading_description(patch, body)
         view = await detail(api)
 
     assert view["content_size"] == size
@@ -181,7 +181,7 @@ async def test_detail_scan_uses_snapshot_even_if_oversized_body_shrinks(api, mon
     assert reads == [size]
 
 
-async def test_toggle_skips_oversized_description_without_opening_it(api, monkeypatch):
+async def test_toggle_skips_oversized_description_without_reading_it(api, monkeypatch):
     await add(api)
     body = api.paths.cron_tasks_dir / "daily/TASK_DESCRIPTION.md"
     with body.open("wb") as stream:
@@ -189,7 +189,7 @@ async def test_toggle_skips_oversized_description_without_opening_it(api, monkey
         stream.truncate(8 * 1024 * 1024 + 1)
     (body.parent / "scripts/job.py").write_text('load_secrets("SCRIPT_TOKEN")\n')
 
-    forbid_opening_description(monkeypatch, body)
+    forbid_reading_description(monkeypatch, body)
     response = await api.client.post(
         PATH + "/daily/toggle", json={"enabled": False}, headers=headers()
     )
@@ -202,14 +202,51 @@ async def test_toggle_skips_oversized_description_without_opening_it(api, monkey
     assert result["secret_warning"]["skipped_file_reasons"] == {"TASK_DESCRIPTION.md": "too_large"}
 
 
-def forbid_opening_description(monkeypatch, body):
-    original_open = Path.open
+@pytest.mark.parametrize("toggle", [False, True])
+async def test_description_symlink_replaced_after_folder_check(api, monkeypatch, tmp_path, toggle):
+    await add(api)
+    body = api.paths.cron_tasks_dir / "daily/TASK_DESCRIPTION.md"
+    outside = tmp_path / "outside.md"
+    outside.write_text('load_secrets("OUTSIDE_TOKEN")', encoding="utf-8")
+    read_description = definitions.read_description
 
-    def open_other_paths(path, *args, **kwargs):
-        assert path != body, "Oversized task description must not be opened"
-        return original_open(path, *args, **kwargs)
+    def replace_with_symlink(path, limit):
+        if path == body:
+            path.unlink()
+            path.symlink_to(outside)
+        return read_description(path, limit)
 
-    monkeypatch.setattr(Path, "open", open_other_paths)
+    monkeypatch.setattr(definitions, "read_description", replace_with_symlink)
+    if toggle:
+        response = await api.client.post(
+            PATH + "/daily/toggle", json={"enabled": False}, headers=headers()
+        )
+        assert response.status == 200, await response.text()
+        result = await response.json()
+        assert result["job"]["enabled"] is False
+        assert result["secret_warning"]["keys"] == []
+        assert result["secret_warning"]["skipped_files"] == 1
+    else:
+        response = await api.client.get(PATH + "/daily", headers=headers())
+        assert response.status == 404
+        assert await response.json() == {"error": "not_found"}
+
+
+def forbid_reading_description(monkeypatch, body):
+    body_info = body.stat()
+    fdopen = os.fdopen
+
+    def open_with_read_guard(fd, mode="r", *args, **kwargs):
+        stream = fdopen(fd, mode, *args, **kwargs)
+        if mode == "rb" and os.path.samestat(body_info, os.fstat(fd)):
+
+            def forbidden_read(*args, **kwargs):
+                pytest.fail("Oversized task description must not be read")
+
+            monkeypatch.setattr(stream, "read", forbidden_read)
+        return stream
+
+    monkeypatch.setattr(os, "fdopen", open_with_read_guard)
 
 
 @pytest.mark.parametrize("size", [1024 * 1024 + 1, 8 * 1024 * 1024 + 1])
@@ -222,7 +259,7 @@ async def test_update_metadata_preserves_large_content(api, monkeypatch, size):
 
     with monkeypatch.context() as patch:
         if size > 8 * 1024 * 1024:
-            forbid_opening_description(patch, body)
+            forbid_reading_description(patch, body)
         response = await api.client.put(
             PATH + "/daily", json={"title": "Updated"}, headers=headers()
         )

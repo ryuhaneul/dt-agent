@@ -3209,6 +3209,65 @@ assert.equal(presetCron(cronPreset('0 9 * * 7,1')),'0 9 * * 0,1');
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_cron_toggle_refreshes_open_detail():
+    script = r"""
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+const nodes=new Map(), listeners=new Map(), calls=[];
+function node(selector) {
+  if (!nodes.has(selector)) nodes.set(selector,{
+    open:false, addEventListener(type,handler){listeners.set(selector+type,handler);},
+    showModal(){this.open=true;}, setAttribute(){}, querySelectorAll(){return [];},
+  });
+  return nodes.get(selector);
+}
+const document={querySelector:node,documentElement:{clientWidth:1440,lang:'en'},
+  addEventListener(type,handler){listeners.set(type,handler);}};
+const job={id:'daily',title:'Report',enabled:true,schedule:'0 9 * * *',timezone:'UTC',
+  autocompact:null,delivery_mode:'separate'};
+let changed=false;
+async function api(path,options) {
+  calls.push([path,options?.method]);
+  if (path.endsWith('/toggle')) {
+    changed=true;
+    return {job:{...job,enabled:false},secret_warning:{skipped_files:1}};
+  }
+  if (path.endsWith('/daily')) return {job:{...job,enabled:!changed,scripts:[],
+    ...(changed?{content_size:8388609,content_editable:false}:{content_size:5,content:'Fresh',content_editable:true}),
+  }};
+  return {jobs:[job],defaults:{content_limit:1048576}};
+}
+const context=vm.createContext({document,api,clearTimeout});
+const imports={
+  './api.js':'export const api=globalThis.api;',
+  './i18n.js':'export const t=key=>key;',
+  './md.js':'export const esc=value=>String(value);',
+  './autocompact.js':'export const parseAutocompactTokens=()=>null;',
+};
+const module=new vm.SourceTextModule(fs.readFileSync(process.argv[1],'utf8'),{context});
+await module.link(name=>new vm.SourceTextModule(imports[name],{context}));
+await module.evaluate();
+const cron=module.namespace.initCron(()=>({tid:'topic',name:'Topic'}));
+listeners.get('auth-change')({detail:{authenticated:true}});
+await cron.show();
+assert.match(node('#cronContent').innerHTML,/Fresh/);
+listeners.get('#cronContentclick')({target:{closest:()=>({dataset:{cronToggle:'daily'}})}});
+await new Promise(resolve=>setImmediate(resolve));
+assert.deepEqual(calls.filter(([path])=>path.endsWith('/daily')),
+  [['/topics/topic/cron/daily',undefined],['/topics/topic/cron/daily',undefined]]);
+assert.match(node('#cronContent').innerHTML,/cron.hidden_notice/);
+assert.doesNotMatch(node('#cronContent').innerHTML,/Fresh/);
+"""
+    result = subprocess.run(
+        ["node", "--experimental-vm-modules", "--input-type=module", "-e", script, str(STATIC / "js/cron.js")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 async def test_web_cron_command_returns_no_telegram_selector():
     from types import SimpleNamespace
     from ductor_bot.session.key import SessionKey

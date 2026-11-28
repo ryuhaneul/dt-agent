@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import random
+import shlex
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -297,15 +299,46 @@ def test_shared_static_checker_names_only(paths):
     assert "SECRETS_LOCKED" in result["warning"]
 
 
-def test_commands_skips_long_lines_but_keeps_variable_references():
-    prefix = "SERVICE_TOKEN="
+def test_commands_detects_assignments_and_fill_secret_on_long_lines():
+    prefix = "export SERVICE_TOKEN="
     reference = " $CUSTOM_TOKEN"
     token = "x" * (4096 - len(prefix) - len(reference))
     quoted = "'" + "ab " * 2000 + "'"
-
     assert defs._commands(prefix + token + reference) == {"SERVICE_TOKEN", "CUSTOM_TOKEN"}
-    assert defs._commands(prefix + token + "x" + reference) == {"CUSTOM_TOKEN"}
-    assert defs._commands(prefix + quoted + reference) == {"CUSTOM_TOKEN"}
+    assert defs._commands(prefix + token + "x" + reference) == {"SERVICE_TOKEN", "CUSTOM_TOKEN"}
+    assert defs._commands(prefix + quoted + reference) == {"SERVICE_TOKEN", "CUSTOM_TOKEN"}
+
+    padding = "x" * 4096
+    assert defs._commands(f"python fill_secret.py --key KEY_NAME {padding}") == {"KEY_NAME"}
+    assert defs._commands(f"fill_secret.py --env=ENV_NAME {padding}") == {"ENV_NAME"}
+    assert defs._commands(f"fill_secret.py {padding} POSITIONAL_NAME") == {"POSITIONAL_NAME"}
+
+
+def test_long_line_split_matches_shlex():
+    lines = [
+        "",
+        "a 'single quote' \"double quote\"",
+        r"a\ b \# \"quoted\"",
+        r"""a "keep\q and \" and \\" 'literal\slash'""",
+        "before#comment\nnext # skipped\nlast",
+        """'' "" a''b"c"d "" # comment""",
+        "'unclosed",
+        '"unclosed',
+        "end" + chr(92),
+    ]
+    rng = random.Random(42)
+    alphabet = "abc#'\"\t\r\n $=" + chr(92) + chr(160) + chr(0)
+    lines.extend("".join(rng.choices(alphabet, k=rng.randrange(90))) for _ in range(1000))
+    split = defs._split_shell_line
+    for line in lines:
+        try:
+            expected = shlex.split(line, comments=True)
+        except ValueError as error:
+            with pytest.raises(ValueError) as actual:
+                split(line)
+            assert str(actual.value) == str(error), repr(line)
+        else:
+            assert split(line) == expected, repr(line)
 
 
 def test_body_backup_and_rollback_preserve_original_bytes(paths):
