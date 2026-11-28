@@ -1179,14 +1179,17 @@ if trigger.exists():
             stderr_waiting.set()
         return real_shield(future)
 
-    if mode == "managed-timeout" and sent_result:
+    # Drain stdout before expiring the timer if it contains a result or
+    # if the controller would otherwise extend the deadline on activity.
+    wait_for_stderr = sent_result or (mode == "managed-timeout" and output == "stderr")
+    if mode != "cancel":
         monkeypatch.setattr(asyncio, "timeout", controlled_timeout)
-        monkeypatch.setattr(asyncio, "shield", observe_stderr_wait)
+        if wait_for_stderr:
+            monkeypatch.setattr(asyncio, "shield", observe_stderr_wait)
 
     route = f"{_PREFIX}/cli-login/slots/{slot}"
     try:
         await asyncio.wait_for(initialized.wait(), 5)
-        deadline = loop.time() + 1.25
         leader, child = json.loads(pids.read_text())
         if leader_exits:
             await until(lambda: not alive(leader))
@@ -1204,12 +1207,11 @@ if trigger.exists():
             with pytest.raises(asyncio.CancelledError):
                 await reader
         else:
-            if mode == "managed-timeout" and sent_result:
-                timer = await asyncio.wait_for(timeout_ready, 5)
+            timer = await asyncio.wait_for(timeout_ready, 5)
+            if wait_for_stderr:
                 await asyncio.wait_for(stderr_waiting.wait(), 5)
-                timer.reschedule(loop.time())
-                deadline = loop.time() + 1.25
-            done, _ = await asyncio.wait({reader}, timeout=max(0, deadline - loop.time()))
+            timer.reschedule(loop.time())
+            done, _ = await asyncio.wait({reader}, timeout=1.25)
             assert reader in done, "timeout waited for a detached writer"
             result = (await reader)[-1]
             if sent_result:
