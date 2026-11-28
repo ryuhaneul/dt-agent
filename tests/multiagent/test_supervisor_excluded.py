@@ -98,7 +98,9 @@ async def test_supervisor_start_runs_main_and_skips_excluded_sub(
         patch.object(supervisor, "_supervised_run", new_callable=AsyncMock, return_value=0),
     ):
         assert await supervisor.start() == 0
-    create.assert_awaited_once_with("main", config, is_main=True)
+    create.assert_awaited_once_with(
+        "main", config, is_main=True, session_gates=supervisor._bus.gates
+    )
     assert "main" in supervisor.stacks
     assert "sub" not in supervisor.stacks
     supervisor._notify_main_agent.assert_awaited_once()

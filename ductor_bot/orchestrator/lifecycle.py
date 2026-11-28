@@ -17,11 +17,28 @@ from ductor_bot.workspace.paths import DuctorPaths, resolve_paths
 from ductor_bot.workspace.skill_sync import cleanup_ductor_links
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from ductor_bot.bus.lock_pool import LockPool
     from ductor_bot.config import AgentConfig
+    from ductor_bot.multiagent.session_gate import SessionGateRegistry
     from ductor_bot.orchestrator.core import Orchestrator
 
 logger = logging.getLogger(__name__)
+
+_session_gates_by_home: dict[Path, SessionGateRegistry] = {}
+
+
+def register_session_gates(home: Path, gates: SessionGateRegistry) -> None:
+    """Register the bus session gates for the agent at *home*."""
+    _session_gates_by_home[home] = gates
+
+
+def unregister_session_gates(gates: SessionGateRegistry) -> None:
+    """Remove all home registrations for these bus session gates."""
+    for home, registered_gates in list(_session_gates_by_home.items()):
+        if registered_gates is gates:
+            del _session_gates_by_home[home]
 
 
 async def create_orchestrator(
@@ -57,6 +74,9 @@ async def create_orchestrator(
         interagent_port=config.interagent_port,
         lock_pool=lock_pool,
     )
+    gates = _session_gates_by_home.get(paths.ductor_home)
+    if gates is not None:
+        orch.set_session_gates(gates)
     register_restart_hook(paths.ductor_home, partial(begin_shutdown, orch))
 
     from ductor_bot.cli.auth import AuthStatus, check_all_auth

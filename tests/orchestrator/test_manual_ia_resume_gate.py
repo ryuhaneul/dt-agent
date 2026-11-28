@@ -16,9 +16,13 @@ from ductor_bot.i18n import t
 from ductor_bot.messenger.telegram.sender import SendRichOpts
 from ductor_bot.messenger.telegram.transport import TelegramTransport
 from ductor_bot.multiagent.session_gate import GateCancelled, SessionGateRegistry
+from ductor_bot.multiagent.stack import AgentStack
+from ductor_bot.orchestrator import lifecycle
 from ductor_bot.orchestrator.core import Orchestrator
 from ductor_bot.orchestrator.flows import named_session_flow, named_session_streaming
 from ductor_bot.orchestrator.injection import _get_or_create_interagent_session
+from ductor_bot.orchestrator.observers import ObserverManager
+from ductor_bot.orchestrator.providers import ProviderManager
 from ductor_bot.session.key import SessionKey
 from ductor_bot.session.named import (
     MAX_INTERAGENT_SESSIONS_PER_CHAT,
@@ -86,6 +90,112 @@ def orch(tmp_path: Path) -> Orchestrator:
         codex_cache=MagicMock(),
     )
     return o
+
+
+@pytest.fixture
+def mock_orchestrator_startup(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lifecycle, "inject_runtime_environment", MagicMock())
+    monkeypatch.setattr("ductor_bot.cli.auth.check_all_auth", dict)
+    monkeypatch.setattr(ProviderManager, "init_gemini_state", MagicMock())
+    monkeypatch.setattr(ObserverManager, "init_model_caches", AsyncMock(return_value=None))
+    monkeypatch.setattr(ObserverManager, "init_task_observers", MagicMock())
+    monkeypatch.setattr(ObserverManager, "start_all", AsyncMock())
+    monkeypatch.setattr(lifecycle, "register_restart_hook", MagicMock())
+
+
+@pytest.mark.usefixtures("mock_orchestrator_startup")
+@pytest.mark.parametrize("registered", [True, False])
+async def test_session_gates_are_connected_when_api_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: bool
+) -> None:
+    config = AgentConfig(ductor_home=str(tmp_path))
+    config.api.enabled = True
+    agent_name = "worker"
+    session_name = "ia.main"
+    gates = SessionGateRegistry(4) if registered else None
+    if gates is not None:
+        lifecycle.register_session_gates(tmp_path, gates)
+
+    async def check_gates(orch: Orchestrator, _config: AgentConfig, _paths: DuctorPaths) -> None:
+        assert orch._session_gates is gates
+        is_protected = orch._named_sessions.is_protected
+        if gates is None:
+            assert is_protected is None
+        else:
+            assert is_protected is not None
+            assert not is_protected(CHAT, session_name)
+            reservation = gates.reserve(agent_name, CHAT, session_name)
+            try:
+                assert is_protected(CHAT, session_name)
+            finally:
+                reservation.release()
+
+    start_api = AsyncMock(side_effect=check_gates)
+    monkeypatch.setattr(lifecycle, "start_api_server", start_api)
+    try:
+        await lifecycle.create_orchestrator(config, agent_name=agent_name)
+        start_api.assert_awaited_once()
+    finally:
+        if gates is not None:
+            lifecycle.unregister_session_gates(gates)
+
+
+async def test_stack_session_gates_survive_orchestrator_shutdown_until_unregistered(
+    orch: Orchestrator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = orch.paths.ductor_home
+    other_bus_home = home / "other-bus"
+    same_bus_home = home / "same-bus"
+    config = AgentConfig(ductor_home=str(home))
+    gates = SessionGateRegistry(4)
+    other_gates = SessionGateRegistry(4)
+
+    def create_bot(_config: AgentConfig, **_kwargs: str) -> MagicMock:
+        assert lifecycle._session_gates_by_home[home] is gates
+        return MagicMock()
+
+    monkeypatch.setattr("ductor_bot.multiagent.stack.init_workspace", MagicMock())
+    monkeypatch.setattr("ductor_bot.messenger.registry.create_bot", create_bot)
+    monkeypatch.setattr(lifecycle, "_session_gates_by_home", {})
+    monkeypatch.setattr(lifecycle, "cleanup_ductor_links", MagicMock())
+    monkeypatch.setattr(orch._observers, "stop_all", AsyncMock())
+
+    await AgentStack.create("worker", config, session_gates=gates)
+    lifecycle.register_session_gates(same_bus_home, gates)
+    lifecycle.register_session_gates(other_bus_home, other_gates)
+    await orch.shutdown()
+    assert lifecycle._session_gates_by_home[home] is gates
+
+    lifecycle.unregister_session_gates(gates)
+    assert home not in lifecycle._session_gates_by_home
+    assert same_bus_home not in lifecycle._session_gates_by_home
+    assert lifecycle._session_gates_by_home[other_bus_home] is other_gates
+
+
+@pytest.mark.usefixtures("mock_orchestrator_startup")
+async def test_recreated_orchestrator_connects_session_gates_before_api_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = AgentConfig(ductor_home=str(tmp_path))
+    config.api.enabled = True
+    gates = SessionGateRegistry(4)
+    monkeypatch.setattr(lifecycle, "_session_gates_by_home", {})
+    lifecycle.register_session_gates(tmp_path, gates)
+
+    async def check_gates(orch: Orchestrator, _config: AgentConfig, _paths: DuctorPaths) -> None:
+        assert orch._session_gates is gates
+        assert orch._named_sessions.is_protected is not None
+
+    start_api = AsyncMock(side_effect=check_gates)
+    monkeypatch.setattr(lifecycle, "start_api_server", start_api)
+    monkeypatch.setattr(lifecycle, "cleanup_ductor_links", MagicMock())
+    monkeypatch.setattr(ObserverManager, "stop_all", AsyncMock())
+
+    first = await lifecycle.create_orchestrator(config, agent_name="worker")
+    await first.shutdown()
+    second = await lifecycle.create_orchestrator(config, agent_name="worker")
+    await second.shutdown()
+    assert start_api.await_count == 2
 
 
 def _gates(orch: Orchestrator) -> SessionGateRegistry:

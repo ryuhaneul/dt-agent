@@ -13,6 +13,7 @@ from ductor_bot.workspace.paths import DuctorPaths, resolve_paths
 if TYPE_CHECKING:
     from ductor_bot.infra.shutdown_budget import ShutdownBudget
     from ductor_bot.messenger.protocol import BotProtocol
+    from ductor_bot.multiagent.session_gate import SessionGateRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,7 @@ class AgentStack:
         config: AgentConfig,
         *,
         is_main: bool = False,
+        session_gates: SessionGateRegistry | None = None,
     ) -> AgentStack:
         """Factory: initialize workspace and create the transport-specific bot.
 
@@ -53,6 +55,10 @@ class AgentStack:
 
         from ductor_bot.messenger.registry import create_bot
 
+        if session_gates is not None:
+            from ductor_bot.orchestrator.lifecycle import register_session_gates
+
+            register_session_gates(paths.ductor_home, session_gates)
         bot = create_bot(config, agent_name=name)
 
         logger.info(

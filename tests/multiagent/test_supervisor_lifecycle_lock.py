@@ -73,7 +73,14 @@ class _World:
             json.dumps([{"name": SUB, "telegram_token": token}]), encoding="utf-8"
         )
 
-    async def create(self, name: str, config: AgentConfig, *, is_main: bool = False) -> _FakeStack:
+    async def create(
+        self,
+        name: str,
+        config: AgentConfig,
+        *,
+        is_main: bool = False,
+        session_gates: object = None,
+    ) -> _FakeStack:
         self.create_entered.set()
         if self.create_gate is not None:
             await self.create_gate.wait()

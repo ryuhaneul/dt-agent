@@ -312,6 +312,7 @@ class AgentSupervisor:
             "main",
             self._main_config,
             is_main=True,
+            session_gates=self._bus.gates,
         )
         self._stacks["main"] = main_stack
         self._main_generation += 1
@@ -798,6 +799,7 @@ class AgentSupervisor:
             name,
             old_stack.config,
             is_main=old_stack.is_main,
+            session_gates=self._bus.gates if self._bus is not None else None,
         )
         self._stacks[name] = new_stack
         if name == "main":
@@ -875,7 +877,11 @@ class AgentSupervisor:
             return await self._exclude_sub(name, reason)
 
         try:
-            stack = await AgentStack.create(name, config)
+            stack = await AgentStack.create(
+                name,
+                config,
+                session_gates=self._bus.gates if self._bus is not None else None,
+            )
         except Exception as exc:
             return await self._exclude_sub(name, create_error(exc))
 
@@ -1273,7 +1279,10 @@ class AgentSupervisor:
                 logger.warning("Main stack shutdown failed (%s)", type(exc).__name__)
 
         if self._bus:
+            from ductor_bot.orchestrator.lifecycle import unregister_session_gates
+
             self._bus.unregister("main")
+            unregister_session_gates(self._bus.gates)
 
         # Stop task hub
         if self._task_hub:
