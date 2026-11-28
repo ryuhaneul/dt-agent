@@ -341,6 +341,19 @@ def test_long_line_split_matches_shlex():
             assert split(line) == expected, repr(line)
 
 
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="requires procfs descriptor counts")
+def test_read_description_closes_descriptor_for_directory(tmp_path):
+    body = tmp_path / "TASK_DESCRIPTION.md"
+    body.mkdir()
+    descriptors = Path("/proc/self/fd")
+    before = len(list(descriptors.iterdir()))
+
+    with pytest.raises(OSError):
+        defs.read_description(body, defs.BODY_LIMIT)
+
+    assert len(list(descriptors.iterdir())) == before
+
+
 def test_body_backup_and_rollback_preserve_original_bytes(paths):
     jobs, tasks = paths
     create(paths)

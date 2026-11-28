@@ -423,18 +423,21 @@ def _commands(source: str) -> set[str]:  # noqa: C901, PLR0912 -- moved CLI scan
 def read_description(path: Path, limit: int) -> tuple[int, bytes | None]:
     """Return the byte size and read the description only within the limit."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
+    try:
         info = os.fstat(fd)
         if not S_ISREG(info.st_mode):
             raise OSError("Task description must be a regular file")
         if info.st_size > limit:
             return info.st_size, None
-        original = stream.read(limit)
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            original = stream.read(limit)
         if len(original) == limit:
             size = os.fstat(fd).st_size
             if size > limit:
                 return size, None
-    return len(original), original
+        return len(original), original
+    finally:
+        os.close(fd)
 
 
 def scan_secrets(  # noqa: C901 -- moved CLI scanner
