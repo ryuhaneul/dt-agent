@@ -1162,10 +1162,34 @@ if trigger.exists():
 
     loop = asyncio.get_running_loop()
     reader = asyncio.create_task(consume())
+    timeout_ready = loop.create_future()
+    stderr_waiting = asyncio.Event()
+    real_timeout = asyncio.timeout
+    real_shield = asyncio.shield
+
+    def controlled_timeout(seconds):
+        if asyncio.current_task() is reader and seconds == 1:
+            timer = real_timeout(None)
+            timeout_ready.set_result(timer)
+            return timer
+        return real_timeout(seconds)
+
+    def observe_stderr_wait(future):
+        if asyncio.current_task() is reader:
+            stderr_waiting.set()
+        return real_shield(future)
+
+    # Drain stdout before expiring the timer if it contains a result or
+    # if the controller would otherwise extend the deadline on activity.
+    wait_for_stderr = sent_result or (mode == "managed-timeout" and output == "stderr")
+    if mode != "cancel":
+        monkeypatch.setattr(asyncio, "timeout", controlled_timeout)
+        if wait_for_stderr:
+            monkeypatch.setattr(asyncio, "shield", observe_stderr_wait)
+
     route = f"{_PREFIX}/cli-login/slots/{slot}"
     try:
         await asyncio.wait_for(initialized.wait(), 5)
-        deadline = loop.time() + 1.25
         leader, child = json.loads(pids.read_text())
         if leader_exits:
             await until(lambda: not alive(leader))
@@ -1183,7 +1207,11 @@ if trigger.exists():
             with pytest.raises(asyncio.CancelledError):
                 await reader
         else:
-            done, _ = await asyncio.wait({reader}, timeout=max(0, deadline - loop.time()))
+            timer = await asyncio.wait_for(timeout_ready, 5)
+            if wait_for_stderr:
+                await asyncio.wait_for(stderr_waiting.wait(), 5)
+            timer.reschedule(loop.time())
+            done, _ = await asyncio.wait({reader}, timeout=1.25)
             assert reader in done, "timeout waited for a detached writer"
             result = (await reader)[-1]
             if sent_result:
