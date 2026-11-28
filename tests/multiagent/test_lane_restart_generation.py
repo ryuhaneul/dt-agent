@@ -427,6 +427,21 @@ def test_sub_inherits_main_and_overrides_key_by_key(tmp_path: Path) -> None:
     assert "interagent" not in SubAgentConfig(name="w").model_dump(exclude_none=True)
 
 
+async def test_rebuild_stack_passes_bus_session_gates(tmp_path: Path) -> None:
+    config = AgentConfig(ductor_home=str(tmp_path))
+    supervisor = AgentSupervisor(config)
+    bus = InterAgentBus()
+    supervisor._bus = bus
+    old_stack = MagicMock(config=config, is_main=False)
+
+    with patch(
+        "ductor_bot.multiagent.supervisor.AgentStack.create", new_callable=AsyncMock
+    ) as create:
+        await supervisor._rebuild_stack("worker", old_stack)
+
+    create.assert_awaited_once_with("worker", config, is_main=False, session_gates=bus.gates)
+
+
 async def test_effective_interagent_limits_ignore_legacy_sub_config(tmp_path: Path) -> None:
     supervisor = AgentSupervisor(AgentConfig(ductor_home=str(tmp_path), interagent_port=0))
     (tmp_path / "agents.json").write_text(
