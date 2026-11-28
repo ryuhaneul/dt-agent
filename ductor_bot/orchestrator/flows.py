@@ -954,7 +954,7 @@ async def _run_named_gated(
     orch: Orchestrator,
     key: SessionKey,
     session_name: str,
-    turn: Callable[[], Awaitable[OrchestratorResult]],
+    turn: Callable[[bool], Awaitable[OrchestratorResult]],
 ) -> OrchestratorResult:
     """Run a follow-up turn of a Named session.
 
@@ -970,7 +970,7 @@ async def _run_named_gated(
         ns = orch._named_sessions.get(key.chat_id, session_name)
         if ns is not None and ns.status == "running":
             return OrchestratorResult(text=t("session.still_running", name=session_name))
-        return await turn()
+        return await turn(True)  # noqa: FBT003
     waited_from = time.monotonic()
     try:
         await reservation.admit()
@@ -980,7 +980,7 @@ async def _run_named_gated(
         add_input_wait(time.monotonic() - waited_from)
         if (problem := _named_session_problem(orch, key, session_name)) is not None:
             return problem
-        return await turn()
+        return await turn(False)  # noqa: FBT003
     finally:
         reservation.release()
 
@@ -993,7 +993,12 @@ async def named_session_flow(
 ) -> OrchestratorResult:
     """Handle a foreground follow-up to a named session (non-streaming)."""
     return await _run_named_gated(
-        orch, key, session_name, lambda: _named_flow_turn(orch, key, session_name, text)
+        orch,
+        key,
+        session_name,
+        lambda reject_if_running: _named_flow_turn(
+            orch, key, session_name, text, reject_if_running=reject_if_running
+        ),
     )
 
 
@@ -1002,6 +1007,8 @@ async def _named_flow_turn(
     key: SessionKey,
     session_name: str,
     text: str,
+    *,
+    reject_if_running: bool,
 ) -> OrchestratorResult:
     ns = orch._named_sessions.get(key.chat_id, session_name)
     assert ns is not None  # checked by the caller just before (after any queue wait)
@@ -1009,6 +1016,11 @@ async def _named_flow_turn(
     auth_warning = await _user_auth_warning(orch, ns.provider)
     if auth_warning is not None:
         return auth_warning
+
+    if reject_if_running:
+        current = orch._named_sessions.get(key.chat_id, session_name)
+        if current is not None and current.status == "running":
+            return OrchestratorResult(text=t("session.still_running", name=session_name))
 
     tag = f"**[{session_name} | {ns.provider}]**\n"
     orch._named_sessions.mark_running(
@@ -1083,8 +1095,14 @@ async def named_session_streaming(  # noqa: PLR0913
         orch,
         key,
         session_name,
-        lambda: _named_streaming_turn(
-            orch, key, session_name, text, cbs=cbs, transport_override=transport_override
+        lambda reject_if_running: _named_streaming_turn(
+            orch,
+            key,
+            session_name,
+            text,
+            reject_if_running=reject_if_running,
+            cbs=cbs,
+            transport_override=transport_override,
         ),
     )
 
@@ -1095,6 +1113,7 @@ async def _named_streaming_turn(  # noqa: PLR0913
     session_name: str,
     text: str,
     *,
+    reject_if_running: bool,
     cbs: StreamingCallbacks | None = None,
     transport_override: str | None = None,
 ) -> OrchestratorResult:
@@ -1104,6 +1123,11 @@ async def _named_streaming_turn(  # noqa: PLR0913
     auth_warning = await _user_auth_warning(orch, ns.provider)
     if auth_warning is not None:
         return auth_warning
+
+    if reject_if_running:
+        current = orch._named_sessions.get(key.chat_id, session_name)
+        if current is not None and current.status == "running":
+            return OrchestratorResult(text=t("session.still_running", name=session_name))
 
     cb = cbs or StreamingCallbacks()
     tag = f"**[{session_name} | {ns.provider}]**\n"

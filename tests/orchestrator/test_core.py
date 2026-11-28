@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from ductor_bot.background.observer import MAX_TASKS_PER_CHAT
 from ductor_bot.bus.bus import MessageBus
 from ductor_bot.bus.envelope import Envelope, Origin
 from ductor_bot.cli.auth import AuthResult, AuthStatus
@@ -15,6 +18,7 @@ from ductor_bot.cli.types import AgentRequest, AgentResponse
 from ductor_bot.config import AgentConfig, update_config_file
 from ductor_bot.errors import CLIError, CronError, SessionError, StreamError, WorkspaceError
 from ductor_bot.heartbeat.models import HeartbeatOutcome, HeartbeatStatus
+from ductor_bot.i18n import t
 from ductor_bot.orchestrator.core import NamedSessionRequest, Orchestrator
 from ductor_bot.session.key import SessionKey
 from ductor_bot.workspace.paths import DuctorPaths
@@ -700,6 +704,58 @@ async def test_submit_named_followup_bg_reuses_saved_transport_and_topic(
     sub = orch._observers.background.submit.call_args.args[0]
     assert sub.transport == "sl"
     assert sub.thread_id == 88
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+async def test_submit_named_followup_bg_only_marks_accepted_turns_running(
+    orch: Orchestrator, accepted: bool
+) -> None:
+    session = orch.named_sessions.create(42, "claude", "opus", "initial")
+    orch.named_sessions.mark_running(42, session.name, "previous")
+    orch.named_sessions.update_after_response(42, session.name, "initial-id")
+    path = orch.paths.named_sessions_path
+    before = path.read_bytes()
+    bg = MagicMock()
+    orch._observers.background = bg
+    rejection = ValueError(t("tasks.too_many", max=MAX_TASKS_PER_CHAT))
+    bg.submit.side_effect = None if accepted else rejection
+    bg.submit.return_value = "task-1"
+
+    with patch("ductor_bot.cli.param_resolver.resolve_cli_config", return_value=MagicMock()):
+        if not accepted:
+            with pytest.raises(ValueError, match=re.escape(str(rejection))) as exc:
+                orch.submit_named_followup_bg(42, session.name, "next", 7, None)
+            assert exc.value is rejection
+            assert (session.status, session.last_prompt) == ("idle", "previous")
+            assert path.read_bytes() == before
+            return
+
+        assert orch.submit_named_followup_bg(42, session.name, "next", 7, None) == "task-1"
+
+    assert (session.status, session.last_prompt) == ("running", "next")
+    [stored] = json.loads(path.read_bytes())["sessions"]
+    assert (stored["status"], stored["last_prompt"]) == ("running", "next")
+
+
+async def test_submit_named_session_removes_row_when_submission_is_rejected(
+    orch: Orchestrator,
+) -> None:
+    existing = orch.named_sessions.create(42, "claude", "opus", "existing")
+    path = orch.paths.named_sessions_path
+    before = path.read_bytes()
+    rejection = ValueError(t("tasks.too_many", max=MAX_TASKS_PER_CHAT))
+    orch._observers.background = MagicMock()
+    orch._observers.background.submit.side_effect = rejection
+
+    with (
+        patch("ductor_bot.cli.param_resolver.resolve_cli_config", return_value=MagicMock()),
+        pytest.raises(ValueError, match=re.escape(str(rejection))) as exc,
+    ):
+        orch.submit_named_session(42, "new", NamedSessionRequest(message_id=7, thread_id=None))
+
+    assert exc.value is rejection
+    assert orch.named_sessions.list_active(42) == [existing]
+    assert path.read_bytes() == before
 
 
 async def test_handle_heartbeat_waits_for_shared_session_lock(orch: Orchestrator) -> None:

@@ -783,20 +783,24 @@ class Orchestrator:
             reasoning_effort=effort,
             key=SessionKey.for_transport(request.transport, chat_id, request.thread_id),
         )
-        exec_config = resolve_cli_config(self._config, self._observers.codex_cache)
-        sub = BackgroundSubmit(
-            chat_id=chat_id,
-            prompt=prompt,
-            message_id=request.message_id,
-            thread_id=request.thread_id,
-            transport=request.transport,
-            session_name=ns.name,
-            provider_override=provider_name,
-            model_override=model_name,
-            reasoning_effort_override=effort,
-        )
-        self._wire_background_gate()
-        task_id = self._observers.background.submit(sub, exec_config)
+        try:
+            exec_config = resolve_cli_config(self._config, self._observers.codex_cache)
+            sub = BackgroundSubmit(
+                chat_id=chat_id,
+                prompt=prompt,
+                message_id=request.message_id,
+                thread_id=request.thread_id,
+                transport=request.transport,
+                session_name=ns.name,
+                provider_override=provider_name,
+                model_override=model_name,
+                reasoning_effort_override=effort,
+            )
+            self._wire_background_gate()
+            task_id = self._observers.background.submit(sub, exec_config)
+        except Exception:
+            self._named_sessions.end_session(chat_id, ns.name)
+            raise
         return task_id, ns.name
 
     def submit_named_followup_bg(
@@ -828,13 +832,6 @@ class Orchestrator:
             msg = f"Session '{session_name}' is still processing"
             raise ProductError("session_busy", msg, name=session_name)
 
-        self._named_sessions.mark_running(
-            chat_id,
-            session_name,
-            prompt,
-            transport=ns.transport,
-            topic_id=thread_id,
-        )
         exec_config = resolve_cli_config(self._config, self._observers.codex_cache)
         # Follow-up keeps the session's provider/model; defensively re-validate
         # the carried-over effort against ns.model (resets a stale/unsupported
@@ -863,7 +860,15 @@ class Orchestrator:
             reasoning_effort_override=followup_effort,
         )
         self._wire_background_gate()
-        return self._observers.background.submit(sub, exec_config)
+        task_id = self._observers.background.submit(sub, exec_config)
+        self._named_sessions.mark_running(
+            chat_id,
+            session_name,
+            prompt,
+            transport=ns.transport,
+            topic_id=thread_id,
+        )
+        return task_id
 
     async def end_named_session(self, chat_id: int, name: str) -> bool:
         """Kill process and end a named session."""
