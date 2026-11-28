@@ -50,6 +50,9 @@ skip CrowdSec AppSec when the original request URI matches the path exactly,
 with no query string. The IP allowlist, CrowdSec IP decisions and the app's
 session and CSRF checks still apply. Upload creation, status, deletion and
 completion continue through AppSec.
+The gateway waits up to 2 seconds per request for an AppSec verdict, and the
+request passes without inspection if the engine does not respond in time or
+cannot be reached.
 
 After a successful container swap, `scripts/update.sh` runs
 `python3 scripts/webchat.py up` when the repository's `.env` lists `webchat` in

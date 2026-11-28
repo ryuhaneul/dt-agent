@@ -80,6 +80,14 @@ class GatewayTests(unittest.TestCase):
         self.gateway = GW.Gateway(self.repo)
         self.gateway.config = config()
 
+    def test_render_bouncer_sets_appsec_processing_timeout(self):
+        rendered = GW.render_bouncer(config(), "test-key")
+        lines = rendered.splitlines()
+
+        self.assertEqual(lines.count("APPSEC_PROCESS_TIMEOUT=2000"), 1)
+        self.assertIn("APPSEC_FAILURE_ACTION=passthrough", lines)
+        self.assertNotIn("FALLBACK_REMEDIATION", rendered)
+
     def test_pinned_nginx_trust_is_limited_to_configured_proxies(self):
         source = (ROOT / "scripts/tests/fixtures/npmplus-nginx.conf").read_text()
         self.assertEqual(

@@ -285,7 +285,8 @@ def render_bouncer(config: dict[str, Any], key: str) -> str:
         f"ENABLED=true\nAPI_KEY={key}\n"
         f"API_URL=http://127.0.0.1:{config['crowdsec_lapi_port']}\n"
         f"APPSEC_URL=http://127.0.0.1:{config['crowdsec_appsec_port']}\n"
-        "APPSEC_FAILURE_ACTION=passthrough\nREQUEST_TIMEOUT=10000\n"
+        "APPSEC_FAILURE_ACTION=passthrough\nAPPSEC_PROCESS_TIMEOUT=2000\n"
+        "REQUEST_TIMEOUT=10000\n"
         "UPDATE_FREQUENCY=30\nMODE=stream\n"
     )
 
