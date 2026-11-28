@@ -147,7 +147,6 @@ class GatewayTests(unittest.TestCase):
         self.assertIsNotNone(block)
         self.assertIn("default 0;", block[1])
         rules = re.findall(r'"~([^"\n]+)" 1;', block[1])
-        self.assertEqual(len(rules), 3)
         self.assertTrue(all(rule.endswith(r"\z") for rule in rules))
         patterns = [re.compile(rule.replace(r"\z", r"\Z")) for rule in rules]
         base = "/api/topics/-123.7/uploads"
@@ -184,10 +183,24 @@ class GatewayTests(unittest.TestCase):
             (domain, "POST", "/api/topics/123/callbacks", False),
             (domain, "POST", "/api/topics/abc/messages", False),
             ("other.example.com", "POST", "/api/topics/123/messages", False),
+            (domain, "POST", "/api/topics/123/cron", True),
+            (domain, "POST", "/api/topics/-100123.45/cron", True),
+            (domain, "PUT", "/api/topics/123/cron/daily-report", True),
+            (domain, "GET", "/api/topics/123/cron", False),
+            (domain, "GET", "/api/topics/123/cron/daily-report", False),
+            (domain, "DELETE", "/api/topics/123/cron/daily-report", False),
+            (domain, "POST", "/api/topics/123/cron/daily-report/toggle", False),
+            (domain, "POST", "/api/topics/123/cron/preview", False),
+            (domain, "PUT", "/api/topics/123/cron/daily-report?x=1", False),
+            (domain, "PUT", "/api/topics/123/cron/daily-report/extra", False),
+            (domain, "PUT", "/api/topics/123/cron/Daily_Report", False),
+            (domain, "POST", "/api/topics/abc/cron", False),
+            ("other.example.com", "POST", "/api/topics/123/cron", False),
         ):
             with self.subTest(host=host, method=method, uri=uri):
                 matched = any(pattern.fullmatch(f"{host}:{method}:{uri}") for pattern in patterns)
                 self.assertEqual(matched, expected)
+        self.assertEqual(len(rules), 5)
 
     def test_nginx_source_mismatch_stops_before_writes(self):
         with (
