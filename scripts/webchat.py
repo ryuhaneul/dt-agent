@@ -160,6 +160,8 @@ def render_nginx_config(source: str, config: dict[str, Any]) -> str:
         f'    "~^{host}:PUT:{upload_path}" 1;\n'
         f'    "~^{host}:POST:{topic_path}/messages\\z" 1;\n'
         f'    "~^{host}:POST:{topic_path}/buttons\\z" 1;\n'
+        f'    "~^{host}:POST:{topic_path}/cron\\z" 1;\n'
+        f'    "~^{host}:PUT:{topic_path}/cron/[a-z0-9-]+\\z" 1;\n'
         "  }\n"
         '  map "$server_addr:$server_port" $crowdsec_disable_appsec {\n'
         "    default $dtw_upload_disable_appsec;\n"
