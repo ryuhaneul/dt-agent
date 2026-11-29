@@ -89,7 +89,16 @@ const image = (page, seq) => entry(page, seq).locator('.attachment-image img');
 async function measure(page, seq, name) {
   const preview = image(page, seq);
   await preview.scrollIntoViewIfNeeded();
-  await preview.evaluate(img => img.decode());
+  await preview.evaluate(async img => {
+    if (!img.complete) {
+      await new Promise(resolve => {
+        img.addEventListener('load', resolve, { once: true });
+        img.addEventListener('error', resolve, { once: true });
+      });
+    }
+    if (!img.naturalWidth) throw new Error('Image preview failed to load');
+    await img.decode();
+  });
   const result = await preview.evaluate(img => {
     const bounds = img.getBoundingClientRect();
     const card = img.closest('.attachment-image').getBoundingClientRect();

@@ -696,8 +696,12 @@ async function check(browser, width, height, theme) {
       assert.ok(Math.abs(badge.y + badge.height / 2 - current.y - current.height / 2) <= 1,
         `${width}x${height}: ${JSON.stringify({ badge, current })}`);
     }
-    const shown = await widget.locator('[data-slot-toggle]:visible').count();
-    assert.equal(await more.isVisible(), shown < 5);
+    const { shown, moreVisible } = await widget.locator('[data-slot-toggle]:visible, [data-slot-more]:visible')
+      .evaluateAll(buttons => ({
+        shown: buttons.filter(button => button.hasAttribute('data-slot-toggle')).length,
+        moreVisible: buttons.some(button => button.hasAttribute('data-slot-more')),
+      }));
+    assert.equal(moreVisible, shown < 5);
     assert.ok(width <= 1180 ? shown === 1 : shown >= 1 && shown <= 5);
     assert.equal(await widget.locator(':scope > .slot-refresh').isVisible(), width > 1180);
     if ([1440, 768, 375].includes(width)) {
