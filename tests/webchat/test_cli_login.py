@@ -291,20 +291,28 @@ async def test_sigkill_after_grace_keeps_api_immediate(rig):
 async def test_auth_refresh_does_not_block_status_or_completion(rig):
     make, _, _ = rig
     manager, _ = make("codex", "success")
+    ready, release = threading.Event(), threading.Event()
     calls = []
 
     def slow_check(provider):
         calls.append(provider)
-        time.sleep(0.2)
+        if provider == "claude":
+            ready.set()
+            assert release.wait(12)
         return AuthResult(provider, AuthStatus.AUTHENTICATED)
 
     manager._auth_checker = slow_check
-    began = time.monotonic()
-    manager.status(OWNER)
-    assert time.monotonic() - began < 0.1
-    job = start(manager, "codex")
-    assert (await settled(manager, job))["state"] == "succeeded"
-    assert not manager._refresh_task.done()
+    try:
+        began = time.monotonic()
+        manager.status(OWNER)
+        assert time.monotonic() - began < 0.1
+        # Finish login while the first check is still running and Codex is queued.
+        await until(ready.is_set)
+        job = start(manager, "codex")
+        assert (await settled(manager, job))["state"] == "succeeded"
+        assert not manager._refresh_task.done()
+    finally:
+        release.set()
     await manager._refresh_task
     assert calls == ["claude", "codex", "grok"]
     assert manager.status(OWNER)["providers"]["grok"] == "authenticated"
