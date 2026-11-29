@@ -1661,6 +1661,72 @@ async function checkLongCooldownModels(browser) {
   }
 }
 
+async function checkNarrowUsageBars(browser) {
+  const locale = 'fr';
+  const strings = config.locales[locale];
+  const claude = initialState();
+  claude.slots = claude.slots.slice(0, 1);
+  const page = await browser.newPage({
+    viewport: { width: 360, height: 800 }, timezoneId: 'Asia/Seoul',
+  });
+  try {
+    await page.clock.setFixedTime(new Date(now * 1000));
+    await page.routeWebSocket('**/api/ws', () => {});
+    await page.route('**/api/**', route => {
+      const endpoint = new URL(route.request().url()).pathname;
+      const reply = json => route.fulfill({ json });
+      if (endpoint === '/api/i18n') return reply({ lang: locale, strings });
+      if (endpoint === '/api/auth/state') return reply({ authenticated: true, csrf: 'fixture-csrf', bridge_up: true });
+      if (endpoint === '/api/masterkey/status') return reply({ state: 'unconfigured' });
+      if (endpoint === '/api/state') return reply({
+        telegram: { state: 'up' }, bot: { up: true }, outbox: { pending: 0 }, claude,
+      });
+      return reply({ topics: [], commands: [], items: [], keys: [], files: [] });
+    });
+    await page.goto(origin);
+    await page.locator('[data-slot-toggle][data-primary]').click();
+    const popover = page.locator('.slot-popover');
+    await popover.waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const resets = Object.values(claude.slots[0].usage.windows).map(({ resets_at }, index) => {
+      const time = new Date(resets_at * 1000).toLocaleString(locale, {
+        hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Seoul',
+        ...(index === 1 ? { month: 'numeric', day: 'numeric' } : {}),
+      });
+      return strings['slots.reset_at'].replace('{time}', time);
+    });
+    for (const [width, height] of [[280, 653], [360, 800], [375, 844], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      assert.deepEqual(await popover.locator('.slot-reset').allTextContents(), resets);
+      const layout = await popover.evaluate(panel => {
+        const { left, right } = panel.getBoundingClientRect();
+        const list = panel.querySelector('.slot-list');
+        const windows = panel.querySelector('.slot-windows');
+        return {
+          overflow: left < 0 || right > innerWidth || panel.scrollWidth > panel.clientWidth
+            || list.scrollWidth > list.clientWidth || document.documentElement.scrollWidth > innerWidth
+            || windows.scrollWidth > windows.clientWidth,
+          bars: [...panel.querySelectorAll('.slot-window')].map(row => {
+            const bar = row.querySelector('.slot-meter').getBoundingClientRect();
+            const overlaps = [...row.querySelectorAll('.slot-percent, .slot-reset')].some(label => {
+              const text = document.createRange();
+              text.selectNodeContents(label);
+              return [...text.getClientRects()].some(rect =>
+                rect.left < bar.right && rect.right > bar.left && rect.top < bar.bottom && rect.bottom > bar.top);
+            });
+            return { width: bar.width, overlaps };
+          }),
+        };
+      });
+      assert.equal(layout.bars.length, 2);
+      assert.ok(!layout.overflow && layout.bars.every(bar => bar.width >= 24 && !bar.overlaps),
+        `${locale} ${width}x${height}: ${JSON.stringify(layout)}`);
+    }
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkSlotInteractions(browser) {
   await checkUsageRegressions(browser);
   for (const [width, height, theme] of [
@@ -1672,6 +1738,7 @@ async function checkSlotInteractions(browser) {
 try {
   const browser = await chromium.launch({ headless: true });
   try {
+    await checkNarrowUsageBars(browser);
     const cooldownTransitions = [
       { language: 'de', count: 4 },
       { language: 'de', count: 2 },
