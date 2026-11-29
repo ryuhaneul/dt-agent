@@ -66,7 +66,7 @@ def _anchors(path: Path) -> set[str]:
     return anchors
 
 
-def test_bundle_matches_docs_and_code() -> None:
+def test_bundle_matches_docs_and_code(_production_config_home: None) -> None:
     """Fails when docs/, AgentConfig or config_reload changed without rebuilding the bundle."""
     assert builder.main(["--check"]) == 0, "run: python3 scripts/build_agent_docs.py"
 
