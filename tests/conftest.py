@@ -4,11 +4,65 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from contextlib import contextmanager
+from inspect import Parameter, signature
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from ductor_bot.config import reset_gemini_models
+from ductor_bot.cli.base import CLIConfig
+from ductor_bot.cli.service import CLIServiceConfig
+from ductor_bot.config import AgentConfig, reset_gemini_models
+
+
+@contextmanager
+def _config_home_defaults(
+    agent_home: str, cli_home: str | Path, service_home: str
+) -> Iterator[None]:
+    try:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            for config, home in ((CLIConfig, cli_home), (CLIServiceConfig, service_home)):
+                init = config.__init__
+                defaults = init.__defaults__
+                assert defaults is not None
+                # A generated dataclass __init__ stores its positional defaults in order.
+                names = [
+                    name
+                    for name, parameter in signature(init).parameters.items()
+                    if parameter.kind is Parameter.POSITIONAL_OR_KEYWORD
+                    and parameter.default is not Parameter.empty
+                ]
+                index = names.index("ductor_home")
+                monkeypatch.setattr(
+                    init, "__defaults__", (*defaults[:index], home, *defaults[index + 1 :])
+                )
+            monkeypatch.setattr(AgentConfig.model_fields["ductor_home"], "default", agent_home)
+            AgentConfig.model_rebuild(force=True)
+            yield
+    finally:
+        AgentConfig.model_rebuild(force=True)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _isolated_config_home(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[tuple[str, str | Path, str]]:
+    original_homes = (
+        AgentConfig.model_fields["ductor_home"].default,
+        signature(CLIConfig).parameters["ductor_home"].default,
+        signature(CLIServiceConfig).parameters["ductor_home"].default,
+    )
+    home = str(tmp_path_factory.mktemp("config-default") / "home")
+    with _config_home_defaults(home, home, home):
+        yield original_homes
+
+
+@pytest.fixture
+def _production_config_home(_isolated_config_home: tuple[str, str | Path, str]) -> Iterator[None]:
+    """Use the production defaults while checking their serialized form."""
+    with _config_home_defaults(*_isolated_config_home):
+        yield
 
 
 @pytest.fixture(autouse=True)
