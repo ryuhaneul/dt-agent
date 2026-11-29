@@ -13,14 +13,10 @@ def main_home_of(ductor_home: Path) -> Path:
 
 
 def linked_sub_home(main_home: Path, name: str) -> bool:
-    """Check whether a sub-agent home fails to resolve directly under agents."""
+    """Flag a home that the stack's own path resolution does not place directly under agents."""
     try:
         agents_dir = main_home.resolve() / "agents"
-        sub_home = agents_dir / name
-        try:
-            resolved = sub_home.resolve(strict=True)
-        except FileNotFoundError:
-            resolved = sub_home.resolve()
+        resolved = (agents_dir / name).resolve()
     except (OSError, RuntimeError):
         return True
     return resolved.parent != agents_dir

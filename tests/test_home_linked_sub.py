@@ -33,7 +33,9 @@ _requires_directory_permissions = pytest.mark.skipif(
         ("symlink_loop", True),
         pytest.param("linked_via_blocked_directory", True, marks=_requires_directory_permissions),
         ("linked_via_file", True),
-        pytest.param("blocked_agents", True, marks=_requires_directory_permissions),
+        pytest.param("blocked_agents", False, marks=_requires_directory_permissions),
+        pytest.param("local_via_blocked_directory", False, marks=_requires_directory_permissions),
+        ("local_via_file", False),
     ],
 )
 def test_linked_sub_home(tmp_path: Path, layout: str, expected: bool) -> None:
@@ -73,11 +75,17 @@ def test_linked_sub_home(tmp_path: Path, layout: str, expected: bool) -> None:
         os.symlink(target, sub_home, target_is_directory=True)  # noqa: PTH211
 
     with ExitStack() as cleanup:
-        if layout in {"linked_via_blocked_directory", "linked_via_file"}:
-            outside_home = tmp_path / "outside" / "home"
-            outside_home.mkdir(parents=True)
-            intermediate = outside_home.parent / "intermediate"
-            if layout == "linked_via_blocked_directory":
+        if layout in {
+            "linked_via_blocked_directory",
+            "linked_via_file",
+            "local_via_blocked_directory",
+            "local_via_file",
+        }:
+            is_local = layout.startswith("local_")
+            resolved_home = agents / "local-home" if is_local else tmp_path / "outside" / "home"
+            resolved_home.mkdir(parents=True)
+            intermediate = resolved_home.parent / "intermediate"
+            if layout.endswith("_blocked_directory"):
                 (intermediate / "child").mkdir(parents=True)
                 cleanup.callback(intermediate.chmod, stat.S_IMODE(intermediate.stat().st_mode))
                 intermediate.chmod(0o000)
@@ -85,12 +93,13 @@ def test_linked_sub_home(tmp_path: Path, layout: str, expected: bool) -> None:
             else:
                 intermediate.touch()
                 error_type = NotADirectoryError
+            target = intermediate / "child" / ".." / ".." / resolved_home.name
             sub_home.symlink_to(
-                intermediate / "child" / ".." / ".." / "home", target_is_directory=True
+                target.relative_to(agents) if is_local else target, target_is_directory=True
             )
             with pytest.raises(error_type):
                 sub_home.resolve(strict=True)
-            assert sub_home.resolve() == outside_home
+            assert sub_home.resolve() == resolved_home
         if layout == "blocked_agents":
             sub_home.mkdir()
             cleanup.callback(agents.chmod, stat.S_IMODE(agents.stat().st_mode))
