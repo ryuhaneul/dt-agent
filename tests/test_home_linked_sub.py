@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
 
 from ductor_bot.home import linked_sub_home
+
+_requires_directory_permissions = pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="Requires POSIX directory permissions as a non-root user",
+)
 
 
 @pytest.mark.parametrize(
@@ -24,6 +31,9 @@ from ductor_bot.home import linked_sub_home
         ("dangling_link", True),
         ("linked_nested", True),
         ("symlink_loop", True),
+        pytest.param("linked_via_blocked_directory", True, marks=_requires_directory_permissions),
+        ("linked_via_file", True),
+        pytest.param("blocked_agents", True, marks=_requires_directory_permissions),
     ],
 )
 def test_linked_sub_home(tmp_path: Path, layout: str, expected: bool) -> None:
@@ -62,7 +72,31 @@ def test_linked_sub_home(tmp_path: Path, layout: str, expected: bool) -> None:
             target.mkdir(parents=True)
         os.symlink(target, sub_home, target_is_directory=True)  # noqa: PTH211
 
-    assert linked_sub_home(main_home, "sub1") is expected
+    with ExitStack() as cleanup:
+        if layout in {"linked_via_blocked_directory", "linked_via_file"}:
+            outside_home = tmp_path / "outside" / "home"
+            outside_home.mkdir(parents=True)
+            intermediate = outside_home.parent / "intermediate"
+            if layout == "linked_via_blocked_directory":
+                (intermediate / "child").mkdir(parents=True)
+                cleanup.callback(intermediate.chmod, stat.S_IMODE(intermediate.stat().st_mode))
+                intermediate.chmod(0o000)
+                error_type = PermissionError
+            else:
+                intermediate.touch()
+                error_type = NotADirectoryError
+            sub_home.symlink_to(
+                intermediate / "child" / ".." / ".." / "home", target_is_directory=True
+            )
+            with pytest.raises(error_type):
+                sub_home.resolve(strict=True)
+            assert sub_home.resolve() == outside_home
+        if layout == "blocked_agents":
+            sub_home.mkdir()
+            cleanup.callback(agents.chmod, stat.S_IMODE(agents.stat().st_mode))
+            agents.chmod(0o000)
+
+        assert linked_sub_home(main_home, "sub1") is expected
 
 
 @pytest.mark.parametrize(
@@ -70,7 +104,7 @@ def test_linked_sub_home(tmp_path: Path, layout: str, expected: bool) -> None:
     [
         (RuntimeError("Symlink loop"), True),
         (OSError(errno.ELOOP, "Too many levels of symbolic links"), True),
-        (PermissionError(errno.EACCES, "Permission denied"), False),
+        (PermissionError(errno.EACCES, "Permission denied"), True),
     ],
 )
 def test_linked_sub_home_resolution_error(

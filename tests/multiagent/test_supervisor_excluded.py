@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import stat
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -13,6 +15,7 @@ from ductor_bot.i18n import t
 from ductor_bot.multiagent.models import SubAgentConfig
 from ductor_bot.multiagent.stack import AgentStack
 from ductor_bot.multiagent.supervisor import AgentSupervisor
+from ductor_bot.workspace.paths import resolve_paths
 
 
 @pytest.mark.parametrize(
@@ -280,20 +283,27 @@ async def test_linked_sub_home_is_excluded_without_creating_stack(tmp_path: Path
     )
 
 
-@pytest.mark.parametrize("link_kind", ["outside", "symlink_loop"])
+@pytest.mark.parametrize("link_kind", ["outside", "symlink_loop", "blocked_directory"])
 async def test_sync_starts_standard_sub_when_linked_sub_is_excluded(
     tmp_path: Path, link_kind: str
 ) -> None:
+    if link_kind == "blocked_directory" and (not hasattr(os, "geteuid") or os.geteuid() == 0):
+        pytest.skip("Requires POSIX directory permissions as a non-root user")
     main_home = tmp_path / "home"
     agents = main_home / "agents"
     (agents / "sub2").mkdir(parents=True)
     sub_home = agents / "sub1"
     outside = tmp_path / "outside"
+    blocked = tmp_path / "blocked"
+    target = outside
+    if link_kind == "blocked_directory":
+        (blocked / "child").mkdir(parents=True)
+        target = blocked / "child" / ".." / ".." / outside.name
     if link_kind == "symlink_loop":
         os.symlink(sub_home, outside, target_is_directory=True)  # noqa: PTH211
     else:
         outside.mkdir()
-    os.symlink(outside, sub_home, target_is_directory=True)  # noqa: PTH211
+    sub_home.symlink_to(target, target_is_directory=True)
     config = AgentConfig(ductor_home=str(main_home), tasks={"enabled": False})
     supervisor = AgentSupervisor(config)
     supervisor._registry.load = MagicMock(
@@ -308,13 +318,24 @@ async def test_sync_starts_standard_sub_when_linked_sub_is_excluded(
     main_stack = MagicMock()
     standard_stack = MagicMock()
 
+    def create_stack(name: str, config: AgentConfig, **_kwargs: object) -> MagicMock:
+        if name == "main":
+            return main_stack
+        if name == "sub1":
+            resolve_paths(ductor_home=config.ductor_home).workspace.mkdir()
+        return standard_stack
+
     with (
-        patch.object(AgentStack, "create", side_effect=[main_stack, standard_stack]) as create,
+        ExitStack() as cleanup,
+        patch.object(AgentStack, "create", side_effect=create_stack) as create,
         patch("ductor_bot.multiagent.internal_api.InternalAgentAPI.start", return_value=True),
         patch("ductor_bot.multiagent.shared_knowledge.SharedKnowledgeSync.start"),
         patch.object(supervisor._watcher, "start") as start_watcher,
         patch.object(supervisor, "_supervised_run", return_value=0),
     ):
+        if link_kind == "blocked_directory":
+            cleanup.callback(blocked.chmod, stat.S_IMODE(blocked.stat().st_mode))
+            blocked.chmod(0o000)
         assert await supervisor.start() == 0
 
     assert set(supervisor.stacks) == {"main", "sub2"}
@@ -330,6 +351,7 @@ async def test_sync_starts_standard_sub_when_linked_sub_is_excluded(
         )
     )
     start_watcher.assert_awaited_once()
+    assert not (outside / "workspace").exists()
 
 
 async def test_standard_sub_starts_under_a_symlinked_main_home(tmp_path: Path) -> None:

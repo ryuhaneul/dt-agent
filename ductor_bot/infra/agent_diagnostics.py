@@ -172,7 +172,7 @@ def start_error(exc: Exception) -> Reason:
 
 def linked_home_error(name: str) -> Reason:
     path = f"agents/{name}"
-    text = f"home {path} does not resolve to a location directly under agents/ (symbolic link)"
+    text = f"home {path} does not resolve to a location directly under agents/"
     return Reason("linked_home", text, {"path": path})
 
 

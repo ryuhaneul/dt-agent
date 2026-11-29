@@ -171,8 +171,5 @@ def test_linked_home_reason_renders_in_english_and_korean() -> None:
     assert show_reason(reason) == str(reason)
     assert show_reason(reason) == t("agent_reason.linked_home", path="agents/sub1")
     init("ko")
-    assert (
-        show_reason(reason)
-        == "홈 경로 agents/sub1가 심볼릭 링크 때문에 agents/ 바로 아래로 풀리지 않아요"
-    )
+    assert show_reason(reason) == "홈 경로 agents/sub1가 agents/ 바로 아래로 풀리지 않아요"
     assert show_reason(reason) == t("agent_reason.linked_home", path="agents/sub1")
