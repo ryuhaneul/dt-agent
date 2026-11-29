@@ -16,6 +16,7 @@ from ductor_bot.multiagent.bus import (
     AsyncSendOptions, InterAgentBus, SYNC_DELEGATION_QUESTION_REJECTED,
 )
 from ductor_bot.multiagent.delegation import DelegationContext, capture_delegation, safe_preview
+from ductor_bot.orchestrator import injection
 from ductor_bot.orchestrator.core import Orchestrator
 from ductor_bot.session.key import SessionKey
 from ductor_bot.session.named import NamedSession, interagent_session_name
@@ -242,6 +243,86 @@ async def test_dispatch_context_lifetime_and_retry_identity(agents, failure) -> 
             assert result.success and seen[0] == seen[1]
     assert not bus._delegations
     assert worker._named_sessions.get(12345, "ia-main").status == "idle"
+
+
+@pytest.mark.parametrize(
+    ("stage", "session_case"),
+    [
+        ("build_appended_files_block", "new"),
+        ("build_appended_files_block", "existing"),
+        ("_topic_autocompact", "new"),
+        ("_topic_autocompact", "existing"),
+        ("_with_snapshot_flag", "new"),
+        ("_with_snapshot_flag", "existing"),
+        ("build_appended_files_block", "retry"),
+    ],
+)
+async def test_prepare_timeout_settles_interagent_session(
+    agents: tuple[InterAgentBus, Orchestrator, Orchestrator],
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
+    session_case: str,
+) -> None:
+    bus, _, worker = agents
+    execute = worker._cli_service.execute
+    if session_case != "new":
+        assert (await bus.send("main", "worker", "Seed session")).success
+    previous = worker._named_sessions.get(12345, "ia-main")
+    execute.reset_mock()
+    if session_case == "retry":
+        execute.return_value = AgentResponse(
+            result="No conversation found with session ID: worker-named", is_error=True
+        )
+
+    original = getattr(injection, stage)
+    blocked = asyncio.Event()
+    calls = 0
+
+    async def pause(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if session_case == "retry" and calls == 1:
+            return await original(*args, **kwargs)
+        blocked.set()
+        return await asyncio.Event().wait()
+
+    monkeypatch.setattr(injection, stage, pause)
+    result = await bus.send("main", "worker", "Work", send_timeout=0.5)
+
+    assert blocked.is_set()
+    assert not result.success
+    assert "Timeout" in result.error
+    assert execute.await_count == (1 if session_case == "retry" else 0)
+    session = worker._named_sessions.get(12345, "ia-main")
+    assert session is not None
+    if session_case == "retry":
+        assert session is not previous
+    elif session_case == "existing":
+        assert session is previous
+    assert session.status == "idle"
+
+
+async def test_prepare_exception_settles_interagent_session_and_reaches_sender(
+    agents: tuple[InterAgentBus, Orchestrator, Orchestrator], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bus, _, worker = agents
+    monkeypatch.setattr(
+        injection,
+        "build_appended_files_block",
+        AsyncMock(side_effect=RuntimeError("synthetic preparation failure")),
+    )
+
+    result = await bus.send("main", "worker", "Work")
+
+    assert (result.success, result.text, result.error) == (
+        False,
+        "",
+        "RuntimeError: synthetic preparation failure",
+    )
+    worker._cli_service.execute.assert_not_awaited()
+    session = worker._named_sessions.get(12345, "ia-main")
+    assert session is not None
+    assert session.status == "idle"
 
 
 async def test_source_snapshot_timeout_is_inside_sync_deadline(agents, monkeypatch) -> None:
