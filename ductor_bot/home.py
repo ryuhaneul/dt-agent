@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import sys
 from pathlib import Path
@@ -13,7 +14,7 @@ def main_home_of(ductor_home: Path) -> Path:
 
 
 def linked_sub_home(main_home: Path, name: str) -> bool:
-    """Check whether a sub-agent home fails to resolve directly under agents."""
+    """Check whether a sub-agent home is a link that fails to resolve directly under agents."""
     try:
         agents_dir = main_home.resolve() / "agents"
         sub_home = agents_dir / name
@@ -21,8 +22,12 @@ def linked_sub_home(main_home: Path, name: str) -> bool:
             resolved = sub_home.resolve(strict=True)
         except FileNotFoundError:
             resolved = sub_home.resolve()
-    except (OSError, RuntimeError):
+    except RuntimeError:
+        # A symbolic link loop before Python 3.13.
         return True
+    except OSError as exc:
+        # A loop on later versions; any other error is left to agent creation to report.
+        return exc.errno == errno.ELOOP
     return resolved.parent != agents_dir
 
 

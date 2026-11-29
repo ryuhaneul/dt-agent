@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 from pathlib import Path
 
@@ -62,3 +63,22 @@ def test_linked_sub_home(tmp_path: Path, layout: str, expected: bool) -> None:
         os.symlink(target, sub_home, target_is_directory=True)  # noqa: PTH211
 
     assert linked_sub_home(main_home, "sub1") is expected
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (RuntimeError("Symlink loop"), True),
+        (OSError(errno.ELOOP, "Too many levels of symbolic links"), True),
+        (PermissionError(errno.EACCES, "Permission denied"), False),
+    ],
+)
+def test_linked_sub_home_resolution_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception, expected: bool
+) -> None:
+    def fail(*_args: object, **_kwargs: object) -> Path:
+        raise error
+
+    monkeypatch.setattr(Path, "resolve", fail)
+
+    assert linked_sub_home(tmp_path / "home", "sub1") is expected
