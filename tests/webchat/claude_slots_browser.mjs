@@ -1639,6 +1639,23 @@ async function checkLongCooldownModels(browser) {
       );
     }
     console.log('Current Claude slot name: at least 3ch with the model label in all 3 desktop cases.');
+
+    locale = 'de';
+    const slotName = 'claude';
+    name = slotName;
+    model = knownModel;
+    await load();
+    for (const width of [1181, 1190, 1200, 1210, 1220, 1230, 1240, 1250, 1260, 1270, 1280]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const layout = await measureSlot();
+      assert.ok(
+        layout.name.width >= layout.minName && layout.label.width > 0 && !layout.chipOverflow
+          && [layout.name, layout.label, layout.usage].every(part => !part.outside && !part.buttonOverlap),
+        JSON.stringify({ width, locale, slotName, model, ...layout }),
+      );
+    }
+    console.log('Current Claude slot name: at least 3ch across all 11 desktop widths.');
   } finally {
     await page.close();
   }
