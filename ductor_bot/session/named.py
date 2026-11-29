@@ -431,7 +431,7 @@ class NamedSessionRegistry:
     ) -> None:
         """Mark a session as running and store the prompt for recovery."""
         ns = self._sessions.get((chat_id, name))
-        if ns is None:
+        if ns is None or ns.status == "ended":
             return
         ns.status = "running"
         ns.last_prompt = prompt[:4000]
