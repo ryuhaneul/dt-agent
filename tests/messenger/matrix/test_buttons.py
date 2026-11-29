@@ -40,6 +40,12 @@ class TestButtonTracker:
         # For [button:] markers, callback_data == label
         assert bt.match_input("!room:s", "1") == "Alpha"
 
+    def test_marker_button_ignores_reaction_without_event_id(self) -> None:
+        bt = ButtonTracker()
+        bt.extract_and_format("!room:s", "Choose [button:Alpha]")
+        assert bt.match_reaction("!room:s", "", REACTION_DIGITS[0]) is None
+        assert bt.match_input("!room:s", "1") == "Alpha"
+
     def test_match_input_second_option(self) -> None:
         bt = ButtonTracker()
         bt.extract_and_format("!room:s", "Choose [button:A] [button:B] [button:C]")

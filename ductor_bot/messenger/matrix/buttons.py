@@ -125,7 +125,7 @@ class ButtonTracker:
         Returns the callback_data string, or None if no match.
         """
         pending = self._active.get(room_id)
-        if not pending or pending.event_id != event_id:
+        if not pending or not pending.event_id or pending.event_id != event_id:
             return None
         try:
             idx = REACTION_DIGITS.index(reaction_key)
