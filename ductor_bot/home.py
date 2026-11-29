@@ -13,9 +13,17 @@ def main_home_of(ductor_home: Path) -> Path:
 
 
 def linked_sub_home(main_home: Path, name: str) -> bool:
-    """Check whether a sub-agent home resolves outside the main home's agents directory."""
-    agents_dir = main_home.resolve() / "agents"
-    return (agents_dir / name).resolve().parent != agents_dir
+    """Check whether a sub-agent home fails to resolve directly under agents."""
+    try:
+        agents_dir = main_home.resolve() / "agents"
+        sub_home = agents_dir / name
+        try:
+            resolved = sub_home.resolve(strict=True)
+        except FileNotFoundError:
+            resolved = sub_home.resolve()
+    except (OSError, RuntimeError):
+        return True
+    return resolved.parent != agents_dir
 
 
 def require_main_home(ductor_home: Path | None = None) -> Path:

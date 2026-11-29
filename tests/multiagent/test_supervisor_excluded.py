@@ -280,33 +280,56 @@ async def test_linked_sub_home_is_excluded_without_creating_stack(tmp_path: Path
     )
 
 
-async def test_sync_starts_standard_sub_when_linked_sub_is_excluded(tmp_path: Path) -> None:
+@pytest.mark.parametrize("link_kind", ["outside", "symlink_loop"])
+async def test_sync_starts_standard_sub_when_linked_sub_is_excluded(
+    tmp_path: Path, link_kind: str
+) -> None:
     main_home = tmp_path / "home"
     agents = main_home / "agents"
     (agents / "sub2").mkdir(parents=True)
+    sub_home = agents / "sub1"
     outside = tmp_path / "outside"
-    outside.mkdir()
-    os.symlink(outside, agents / "sub1", target_is_directory=True)  # noqa: PTH211
-    supervisor = AgentSupervisor(AgentConfig(ductor_home=str(main_home)))
-    supervisor._stacks["main"] = MagicMock()
+    if link_kind == "symlink_loop":
+        os.symlink(sub_home, outside, target_is_directory=True)  # noqa: PTH211
+    else:
+        outside.mkdir()
+    os.symlink(outside, sub_home, target_is_directory=True)  # noqa: PTH211
+    config = AgentConfig(ductor_home=str(main_home), tasks={"enabled": False})
+    supervisor = AgentSupervisor(config)
     supervisor._registry.load = MagicMock(
         return_value=[
             SubAgentConfig(name="sub1", transport="headless"),
             SubAgentConfig(name="sub2", transport="headless"),
         ]
     )
+    supervisor._main_ready.set()
+    supervisor._main_done.set()
     supervisor._notify_main_agent = AsyncMock()
+    main_stack = MagicMock()
     standard_stack = MagicMock()
 
     with (
-        patch.object(AgentStack, "create", return_value=standard_stack) as create,
-        patch.object(supervisor, "_supervised_run", new_callable=AsyncMock, return_value=0),
+        patch.object(AgentStack, "create", side_effect=[main_stack, standard_stack]) as create,
+        patch("ductor_bot.multiagent.internal_api.InternalAgentAPI.start", return_value=True),
+        patch("ductor_bot.multiagent.shared_knowledge.SharedKnowledgeSync.start"),
+        patch.object(supervisor._watcher, "start") as start_watcher,
+        patch.object(supervisor, "_supervised_run", return_value=0),
     ):
-        await supervisor._sync_sub_agents()
+        assert await supervisor.start() == 0
 
     assert set(supervisor.stacks) == {"main", "sub2"}
+    assert supervisor.stacks["main"] is main_stack
     assert supervisor.stacks["sub2"] is standard_stack
-    create.assert_awaited_once()
+    assert [call.args[0] for call in create.await_args_list] == ["main", "sub2"]
+    assert set(supervisor._excluded) == {"sub1"}
+    supervisor._notify_main_agent.assert_awaited_once_with(
+        t(
+            "supervisor.excluded",
+            name="sub1",
+            reason=t("agent_reason.linked_home", path="agents/sub1"),
+        )
+    )
+    start_watcher.assert_awaited_once()
 
 
 async def test_standard_sub_starts_under_a_symlinked_main_home(tmp_path: Path) -> None:

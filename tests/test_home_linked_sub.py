@@ -21,6 +21,8 @@ from ductor_bot.home import linked_sub_home
         ("linked_agents", True),
         ("linked_within_main", True),
         ("dangling_link", True),
+        ("linked_nested", True),
+        ("symlink_loop", True),
     ],
 )
 def test_linked_sub_home(tmp_path: Path, layout: str, expected: bool) -> None:
@@ -41,15 +43,21 @@ def test_linked_sub_home(tmp_path: Path, layout: str, expected: bool) -> None:
         linked_main = tmp_path / "linked-home"
         os.symlink(main_home, linked_main, target_is_directory=True)  # noqa: PTH211
         main_home = linked_main
+    if layout == "symlink_loop":
+        outside = tmp_path / "outside"
+        os.symlink(sub_home, outside, target_is_directory=True)  # noqa: PTH211
+
     targets = {
         "linked_sibling": agents / "sibling",
         "linked_outside": tmp_path / "outside" / "sub1",
         "linked_within_main": main_home / "data" / "sub1",
         "dangling_link": tmp_path / "missing" / "sub1",
+        "linked_nested": agents / "container" / "sub2",
+        "symlink_loop": tmp_path / "outside",
     }
     if layout in targets:
         target = targets[layout]
-        if layout != "dangling_link":
+        if layout not in {"dangling_link", "symlink_loop"}:
             target.mkdir(parents=True)
         os.symlink(target, sub_home, target_is_directory=True)  # noqa: PTH211
 

@@ -92,7 +92,7 @@ Merge behavior:
 - `memory_lint` is the exception to inheritance: a sub never takes main's value; it gets the framework defaults (`mode: "structure"`) plus the optional partial `memory_lint` object of its own `agents.json` entry (for example `"memory_lint": {"mode": "full"}`). See [MemoryLintConfig](../config.md#memorylintconfig)
 - always forced:
   - `ductor_home=<main_home>/agents/<name>/` (default host main home `~/.ductor`)
-    - The sub-agent home must resolve to a directory directly under the main home's `agents/`. If `agents/<name>` or `agents/` itself is a symbolic link that resolves outside that directory, the supervisor excludes that sub-agent and notifies the main agent. Other agents can start and run as usual. The main home itself can be a symbolic link.
+    - The sub-agent home must resolve to a directory directly under the main home's `agents/`. If `agents/<name>` or `agents/` itself is a symbolic link that resolves anywhere else or cannot be resolved, the supervisor excludes that sub-agent and notifies the main agent. Other agents can start and run as usual. The main home itself can be a symbolic link.
   - sub-agent `telegram_token`, `allowed_user_ids`, `allowed_group_ids`
   - `api.enabled=false` unless explicitly provided for sub-agent
 
