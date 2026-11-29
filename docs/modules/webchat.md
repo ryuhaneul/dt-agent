@@ -167,8 +167,9 @@ without bars.
 The Codex chip follows the Claude slots when an observation is available. When
 chips fold into the overflow menu, Claude slots take priority over Codex. Open
 any chip or the overflow button to see every available window with its usage,
-reset time and capture time. The popover also shows the scope, reason and reset
-time of active Claude cooldowns, marking estimated times. When a slot's login
+reset time and capture time. When a slot has a stored Fable window, the popover
+shows it below the regular usage windows. The popover also shows the scope,
+reason and reset time of active Claude cooldowns, marking estimated times. When a slot's login
 has expired, the popover shows its model-specific cooldowns and omits the
 slot-wide cooldown. Ready chips with usage data also show when one or more
 models are cooling down. API-key slots have no OAuth usage data. The header

@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from ductor_bot.cli.codex_usage import CodexUsage
 
 
-_WINDOW_LABELS = {"five_hour": "5h", "seven_day": "7d"}
+_WINDOW_LABELS = {"five_hour": "5h", "seven_day": "7d", "seven_day_overage_included": "Fbl"}
 
 
 def _half_up(value: Decimal) -> int:

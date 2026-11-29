@@ -400,3 +400,71 @@ def test_invalid_utf8_snapshot_recovers_on_next_record(tmp_path, caplog):
     assert len(caplog.records) == 1
     store.record("claude-a", ALLOWED, captured_at=CAPTURED)
     assert store.load()["claude-a"].captured_at == CAPTURED
+
+
+FABLE_WINDOW = "seven_day_overage_included"
+FABLE_ALLOWED = {
+    "type": "rate_limit_event",
+    "rate_limit_info": {
+        "status": "allowed",
+        "rateLimitType": "seven_day",
+        "resetsAt": 1796158800,
+        "unifiedWindows": {
+            "seven_day": {"utilization": 0.15, "resetsAt": 1796158800, "status": "allowed"},
+            FABLE_WINDOW: {"utilization": 0.04, "resetsAt": 1796158800, "status": "allowed"},
+        },
+    },
+}
+FABLE_REJECTED = {
+    "type": "rate_limit_event",
+    "rate_limit_info": {
+        "status": "rejected",
+        "rateLimitType": FABLE_WINDOW,
+        "resetsAt": 1796054400,
+        "unifiedWindows": {
+            "five_hour": {"utilization": 0, "resetsAt": 1795887000, "status": "allowed"},
+            "seven_day": {"utilization": 0.8, "resetsAt": 1796054400, "status": "allowed_warning"},
+            FABLE_WINDOW: {"utilization": 1, "resetsAt": 1796054400, "status": "rejected"},
+        },
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("event", "rate_type"), [(FABLE_ALLOWED, "seven_day"), (FABLE_REJECTED, None)]
+)
+def test_fable_usage_event_stores_window_without_warning(tmp_path, caplog, event, rate_type):
+    store = UsageStore(usage_file_path(tmp_path))
+    store.record("claude-a", event, captured_at=CAPTURED)
+    saved = store.load()["claude-a"]
+    info = event["rate_limit_info"]
+    assert saved.status == info["status"]
+    assert saved.rate_limit_type == rate_type
+    assert set(saved.windows) == set(info["unifiedWindows"])
+    fable = saved.windows[FABLE_WINDOW]
+    assert fable.utilization == info["unifiedWindows"][FABLE_WINDOW]["utilization"]
+    assert fable.resets_at == info["unifiedWindows"][FABLE_WINDOW]["resetsAt"]
+    assert fable.captured_at == CAPTURED
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+
+def test_fable_usage_window_survives_weekly_only_event_and_updates(tmp_path):
+    store = UsageStore(usage_file_path(tmp_path))
+    store.record("claude-a", FABLE_ALLOWED, captured_at=CAPTURED)
+    first = store.load()["claude-a"].windows[FABLE_WINDOW]
+    info = FABLE_ALLOWED["rate_limit_info"]
+    ordinary = {**info, "unifiedWindows": {"seven_day": info["unifiedWindows"]["seven_day"]}}
+    store.record(
+        "claude-a",
+        {"type": "rate_limit_event", "rate_limit_info": ordinary},
+        captured_at=CAPTURED + 10,
+    )
+    saved = store.load()["claude-a"].windows
+    assert saved[FABLE_WINDOW] == first
+    assert saved["seven_day"].captured_at == CAPTURED + 10
+
+    store.record("claude-a", FABLE_REJECTED, captured_at=CAPTURED + 20)
+    updated = store.load()["claude-a"].windows[FABLE_WINDOW]
+    assert updated.utilization == 1
+    assert updated.resets_at == 1796054400
+    assert updated.captured_at == CAPTURED + 20

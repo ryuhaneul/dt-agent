@@ -7,6 +7,7 @@ const MORE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" st
 const TOGGLE = 'aria-haspopup="dialog" aria-controls="claudeSlotPopover" aria-expanded="false"';
 const REFRESH = `<button class="slot-refresh" type="button" data-slot-refresh>${REFRESH_ICON}</button>`;
 const WINDOWS = { five_hour: '5h', seven_day: '7d' };
+const DETAIL_WINDOWS = { ...WINDOWS, seven_day_overage_included: 'Fable' };
 
 export function slotOrderControls(name, previous, next, disabled) {
   if (!previous && !next) return '';
@@ -104,7 +105,7 @@ function windowDuration(minutes) {
   return `${minutes}m`;
 }
 
-function usageWindows(slot) {
+function usageWindows(slot, names = WINDOWS) {
   if (slot.kind === 'codex') {
     return [...slot.usage.windows]
       .sort((a, b) => (a.window_minutes ?? Infinity) - (b.window_minutes ?? Infinity))
@@ -113,7 +114,7 @@ function usageWindows(slot) {
         return { short, label: short, utilization: window.used_percent / 100, resets_at: window.resets_at };
       });
   }
-  return Object.entries(WINDOWS).flatMap(([name, short]) => {
+  return Object.entries(names).flatMap(([name, short]) => {
     const window = slot.usage?.windows?.[name];
     return window ? [{ ...window, short, label: t(`slots.${name}`) }] : [];
   });
@@ -355,11 +356,11 @@ export function initSlots(refresh) {
       (more > 0 ? `<button class="slot-chip slot-more" type="button" data-slot-more ${TOGGLE}
         aria-label="${esc(t(codex ? 'slots.show_all_usage' : 'slots.show_all', { n: slots.length }))}"><span>+${more}</span>${MORE_ICON}</button>` : '');
     const ranked = data?.slots ?? [];
-    list.innerHTML = slots.map(({ slot, windows, status, next }, index) => {
+    list.innerHTML = slots.map(({ slot, status, next }, index) => {
       const order = index < ranked.length
         ? slotOrderControls(slot.name, ranked[index - 1]?.name, ranked[index + 1]?.name, Boolean(orderRequest))
         : '';
-      return slotRow(slot, windows, status, next, now, order);
+      return slotRow(slot, usageWindows(slot, DETAIL_WINDOWS), status, next, now, order);
     }).join('');
     list.scrollTop = scroll;
     const clock = formatTime(updatedAt.getTime() / 1000);

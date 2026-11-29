@@ -1727,6 +1727,72 @@ async function checkNarrowUsageBars(browser) {
   }
 }
 
+async function checkFableUsage(browser) {
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 900 }, colorScheme: 'light', timezoneId: 'Asia/Seoul',
+  });
+  try {
+    await page.clock.setFixedTime(new Date(now * 1000));
+    const strings = config.locales.ko;
+    const fableKey = 'seven_day_overage_included';
+    let state = initialState();
+    await page.routeWebSocket('**/api/ws', () => {});
+    await page.route('**/api/**', route => {
+      const endpoint = new URL(route.request().url()).pathname;
+      const reply = json => route.fulfill({ json });
+      if (endpoint === '/api/i18n') return reply({ lang: 'ko', strings });
+      if (endpoint === '/api/auth/state') return reply({ authenticated: true, csrf: 'fixture-csrf', bridge_up: true });
+      if (endpoint === '/api/masterkey/status') return reply({ state: 'unconfigured' });
+      if (endpoint === '/api/state') return reply({
+        telegram: { state: 'up' }, bot: { up: true }, outbox: { pending: 0 },
+        web_sessions: 1, version: '9.8.7', claude: state,
+      });
+      return reply({ topics: [], commands: [], items: [], keys: [], files: [] });
+    });
+
+    const chip = page.locator('[data-slot-toggle="claude"][data-provider="claude"]');
+    await page.goto(origin);
+    await chip.waitFor();
+    const barCount = await chip.locator('.slot-mini').count();
+    assert.equal(barCount, 2);
+
+    state = initialState();
+    state.slots[0].usage.windows[fableKey] = { utilization: 0.04, resets_at: futureCooldown };
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      await page.goto(origin);
+      await chip.waitFor();
+      assert.equal(await chip.locator('.slot-mini').count(), barCount);
+      await (width > 1180 ? chip : page.locator('[data-slot-more]')).click();
+      const popover = page.locator('.slot-popover');
+      await popover.waitFor();
+      const rows = popover.locator('[data-slot="claude"] .slot-window');
+      assert.equal(await rows.count(), 3, `${width}px: expected a Fable usage row`);
+      assert.deepEqual(await rows.locator('span:first-child').allTextContents(), [
+        strings['slots.five_hour'], strings['slots.seven_day'], strings[`slots.${fableKey}`],
+      ]);
+      const fable = rows.last();
+      assert.equal(await fable.locator('.slot-meter').getAttribute('value'), '0.04');
+      assert.equal(await fable.locator('.slot-percent').textContent(), '4%');
+      const reset = await page.evaluate(seconds => new Date(seconds * 1000).toLocaleString(
+        document.documentElement.lang, {
+          month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+        },
+      ), futureCooldown);
+      assert.equal(await fable.locator('.slot-reset').textContent(), strings['slots.reset_at'].replace('{time}', reset));
+      const other = popover.locator('[data-slot="claude-sub"] .slot-window');
+      assert.deepEqual(await other.locator('span:first-child').allTextContents(), [
+        strings['slots.five_hour'], strings['slots.seven_day'],
+      ]);
+      await page.evaluate(() => document.fonts.ready);
+      await page.screenshot({ path: path.join(config.shots, `slots-fable-${width}x${height}.png`), animations: 'disabled' });
+    }
+    console.log('Fable usage is shown only in the expanded slot row on desktop and mobile.');
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkSlotInteractions(browser) {
   await checkUsageRegressions(browser);
   for (const [width, height, theme] of [
@@ -1739,6 +1805,7 @@ try {
   const browser = await chromium.launch({ headless: true });
   try {
     await checkNarrowUsageBars(browser);
+    await checkFableUsage(browser);
     const cooldownTransitions = [
       { language: 'de', count: 4 },
       { language: 'de', count: 2 },
