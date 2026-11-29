@@ -125,3 +125,24 @@ def test_linked_sub_home_resolution_error(
     monkeypatch.setattr(Path, "resolve", fail)
 
     assert linked_sub_home(tmp_path / "home", "sub1") is expected
+
+
+@pytest.mark.parametrize("loop", ["agents", "sub1"])
+def test_linked_sub_home_unresolved_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loop: str
+) -> None:
+    """Python 3.13 returns a symbolic link loop unresolved instead of raising."""
+    main_home = tmp_path / "home"
+    agents = main_home / "agents"
+    main_home.mkdir()
+    if loop == "sub1":
+        agents.mkdir()
+    link = agents if loop == "agents" else agents / "sub1"
+    os.symlink(link, link, target_is_directory=True)  # noqa: PTH211
+
+    def unresolved(path: Path, **_kwargs: object) -> Path:
+        return path
+
+    monkeypatch.setattr(Path, "resolve", unresolved)
+
+    assert linked_sub_home(main_home, "sub1") is True

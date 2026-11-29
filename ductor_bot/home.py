@@ -19,6 +19,9 @@ def linked_sub_home(main_home: Path, name: str) -> bool:
         resolved = (agents_dir / name).resolve()
     except (OSError, RuntimeError):
         return True
+    # Python 3.13 leaves a symbolic link loop unresolved instead of raising.
+    if os.path.islink(agents_dir) or os.path.islink(resolved):  # noqa: PTH114 -- no raise
+        return True
     return resolved.parent != agents_dir
 
 
