@@ -1484,7 +1484,7 @@ async function checkUsageSlotOrder(browser, width, lifecycle) {
 async function checkLongCooldownModels(browser) {
   const page = await browser.newPage({ viewport: { width: 375, height: 844 } });
   try {
-    let locale = 'en', model = 'model-' + 'a'.repeat(20);
+    let locale = 'en', model = 'model-' + 'a'.repeat(20), name = 'demo';
     await page.routeWebSocket('**/api/ws', () => {});
     await page.route('**/api/**', route => {
       const endpoint = new URL(route.request().url()).pathname;
@@ -1494,16 +1494,16 @@ async function checkLongCooldownModels(browser) {
       if (endpoint === '/api/masterkey/status') return reply({ state: 'unconfigured' });
       if (endpoint === '/api/state') {
         const slots = initialState().slots.slice(0, 4);
-        slots[0].name = 'demo';
+        slots[0].name = name;
         slots[0].model_cooldowns = [{ model, until: futureCooldown, limit_type: 'model_limit' }];
         return reply({
           telegram: { state: 'up' }, bot: { up: true }, outbox: { pending: 3 },
-          web_sessions: 1, version: '9.8.7', claude: { next: 'demo', slots },
+          web_sessions: 1, version: '9.8.7', claude: { next: name, slots },
         });
       }
       return reply({ topics: [], commands: [], items: [], keys: [], files: [] });
     });
-    const chip = page.locator('[data-slot-toggle="demo"]');
+    const chip = page.locator('[data-slot-toggle][data-primary]');
     const label = chip.locator('.slot-model-label');
     const load = async () => {
       await page.goto(origin);
@@ -1550,6 +1550,64 @@ async function checkLongCooldownModels(browser) {
       await page.keyboard.press('Escape');
     }
     console.log('Long Claude model names: 375px in 9 locales, and 1280/768/375px with no header overlap or popover overflow.');
+
+    locale = 'ko';
+    model = 'fable';
+    name = 'claude-production-operations-team-east-01';
+    await page.setViewportSize({ width: 1280, height: 844 });
+    await load();
+    const samples = [];
+    for (const width of [1280, 768, 375]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const layout = await chip.evaluate(button => {
+        const bounds = button.getBoundingClientRect();
+        const otherButtons = [...document.querySelectorAll('.bar button')]
+          .filter(other => other !== button && other.getClientRects().length);
+        const more = document.querySelector('[data-slot-more]:not([hidden])');
+        function part(selector) {
+          const el = button.querySelector(selector);
+          const box = el.getBoundingClientRect();
+          const text = document.createRange();
+          text.selectNodeContents(el);
+          const ink = text.getBoundingClientRect();
+          // Count visible text, allowing ellipsis inside the slot name box.
+          const left = Math.max(ink.left, box.left);
+          const right = Math.min(ink.right, box.right);
+          const overlap = other => {
+            if (!other || right <= left) return 0;
+            const target = other.getBoundingClientRect();
+            return ink.top < target.bottom && ink.bottom > target.top
+              ? Math.max(0, Math.min(right, target.right) - Math.max(left, target.left)) : 0;
+          };
+          return {
+            outside: right > left ? Math.max(0, bounds.left - left, right - bounds.right) : 0,
+            moreOverlap: overlap(more),
+            buttonOverlap: Math.max(0, ...otherButtons.map(overlap)),
+            width: box.width,
+            clipped: el.scrollWidth > el.clientWidth,
+          };
+        }
+        return {
+          name: part('.slot-name'),
+          label: part('.slot-model-label'),
+          chipOverflow: Math.max(0, button.scrollWidth - button.clientWidth),
+          more: more?.firstElementChild.textContent,
+        };
+      });
+      samples.push({ width, ...layout });
+    }
+    console.log(`Long Claude slot name: ${JSON.stringify(samples)}`);
+    assert.equal(await label.textContent(), config.locales.ko['slots.model_resting'].replace('{model}', model));
+    for (const sample of samples) {
+      const { width, name, label, chipOverflow, more } = sample;
+      if (width <= 1180) assert.equal(more, '+3');
+      assert.ok(
+        !name.outside && !label.outside && !name.buttonOverlap && !label.buttonOverlap
+          && label.width > 0 && !label.clipped && !chipOverflow,
+        JSON.stringify(sample),
+      );
+    }
   } finally {
     await page.close();
   }

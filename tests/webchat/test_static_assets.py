@@ -101,7 +101,7 @@ def test_i18n_keys_and_placeholders_exist(markup):
     assert ".slot-model-label,.slot-cooldowns{color:var(--warn)}" in css
     assert ".slot-cooldowns{margin-top:6px;padding:0;list-style:none;font-size:.74rem;line-height:1.5}" in css
     assert ".slot-cooldowns li+li{margin-top:3px}" in css
-    assert ".slot-chip:has(.slot-model-label) .slot-name{flex:none}" in css
+    assert ".slot-chip:has(.slot-model-label) .slot-name{flex-shrink:10000}" in css
     assert ".slot-chip .slot-model-label{flex:0 1 auto;white-space:nowrap}" in css
     assert ".slot-cooldowns li{overflow-wrap:anywhere}" in css
     for locale in LANGUAGES:
