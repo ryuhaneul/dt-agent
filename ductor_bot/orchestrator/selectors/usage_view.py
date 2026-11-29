@@ -14,9 +14,15 @@ from ductor_bot.cli.claude_accounts import (
 )
 from ductor_bot.config import AgentConfig, resolve_user_timezone
 from ductor_bot.i18n import t
-from ductor_bot.orchestrator.selectors.models import Button, ButtonGrid
+from ductor_bot.orchestrator.selectors.models import (
+    SELECTOR_MSG_LIMIT,
+    Button,
+    ButtonGrid,
+    utf16_length,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from zoneinfo import ZoneInfo
 
     from ductor_bot.cli.claude_usage import SlotUsage
@@ -98,6 +104,45 @@ def render_account_usage_lines(
     return lines
 
 
+def slot_omission(
+    lengths: list[int],
+    total: int,
+    remaining: int,
+    key: str,
+    *,
+    line_length: Callable[[str], int] = utf16_length,
+) -> tuple[int, str]:
+    """Drop trailing sections only if their omission notice needs more room."""
+    shown = len(lengths)
+    while shown < total:
+        notice = t(key, n=total - shown)
+        if 1 + line_length(notice) <= remaining or shown == 0:
+            return shown, notice
+        shown -= 1
+        remaining += lengths[shown]
+    return shown, ""
+
+
+def _claude_slot_lines(
+    title: str, usage: SlotUsage | None, now: float, timezone: ZoneInfo
+) -> list[str]:
+    if usage is not None:
+        limited = usage.windows.get(usage.rate_limit_type or "")
+        if usage.status == "rejected" and limited is not None and now < limited.resets_at:
+            title += " ⛔"
+        title += " · " + t("usage.captured", time=_clock(usage.captured_at, now, timezone))
+    if usage is None or not usage.windows:
+        return [title, t("usage.empty")]
+    return [
+        title,
+        *(
+            _window_text(label, window.utilization, window.resets_at, now=now, timezone=timezone)
+            for key, label in _WINDOW_LABELS.items()
+            if (window := usage.windows.get(key)) is not None
+        ),
+    ]
+
+
 def render_usage(
     config: AgentConfig,
     slots: dict[str, SlotUsage],
@@ -108,41 +153,19 @@ def render_usage(
     """Build only the fixed-width block's body; callers choose transport wrapping."""
     current = time.time() if now is None else now
     timezone = resolve_user_timezone(config.user_timezone)
-    lines = [t("usage.title", time=_clock(current, current, timezone))]
-    for name in config.claude_accounts or ["claude"]:
-        title = f"Claude · {name}"
-        kind = slot_kind(host_slot_config_dir(resolve_ductor_home(config.ductor_home), name))
-        if kind in {"api_key", "api_key_detached"}:
-            lines.extend([title, t(f"accounts.{kind}")])
-            continue
-        usage = slots.get(name)
-        if usage is not None:
-            limited = usage.windows.get(usage.rate_limit_type or "")
-            if usage.status == "rejected" and limited is not None and current < limited.resets_at:
-                title += " ⛔"
-            title += " · " + t("usage.captured", time=_clock(usage.captured_at, current, timezone))
-        lines.append(title)
-        if usage is None or not usage.windows:
-            lines.append(t("usage.empty"))
-            continue
-        lines.extend(
-            _window_text(
-                label, window.utilization, window.resets_at, now=current, timezone=timezone
-            )
-            for key, label in _WINDOW_LABELS.items()
-            if (window := usage.windows.get(key)) is not None
-        )
+    heading = t("usage.title", time=_clock(current, current, timezone))
+    codex_lines: list[str] = []
     if codex is None:
-        lines.append("Codex  " + t("usage.loading"))
+        codex_lines.append("Codex  " + t("usage.loading"))
     elif codex.error is not None:
         reason = "invalid_response" if codex.error == "chatgpt_auth_required" else codex.error
-        lines.append("Codex  " + t("usage.failed", reason=t(f"usage.{reason}")))
+        codex_lines.append("Codex  " + t("usage.failed", reason=t(f"usage.{reason}")))
     else:
         title = "Codex"
         if codex.captured_at is not None:
             title += " · " + t("usage.queried", time=_clock(codex.captured_at, current, timezone))
-        lines.append(title)
-        lines.extend(
+        codex_lines.append(title)
+        codex_lines.extend(
             _window_text(
                 window_label(window.window_minutes),
                 window.used_percent / 100,
@@ -153,7 +176,35 @@ def render_usage(
             for window in codex.windows
         )
         if not codex.windows:
-            lines.append(t("usage.empty"))
+            codex_lines.append(t("usage.empty"))
+    # Telegram leaves the newline before the closing code fence visible.
+    remaining = SELECTOR_MSG_LIMIT - utf16_length("\n".join([heading, *codex_lines, ""]))
+    sections: list[list[str]] = []
+    lengths: list[int] = []
+    names = config.claude_accounts or ["claude"]
+    home = resolve_ductor_home(config.ductor_home)
+    for name in names:
+        title = f"Claude · {name}"
+        kind = slot_kind(host_slot_config_dir(home, name))
+        section = (
+            [title, t(f"accounts.{kind}")]
+            if kind in {"api_key", "api_key_detached"}
+            else _claude_slot_lines(title, slots.get(name), current, timezone)
+        )
+        length = 1 + utf16_length("\n".join(section))
+        if length > remaining:
+            break
+        sections.append(section)
+        lengths.append(length)
+        remaining -= length
+
+    shown, notice = slot_omission(lengths, len(names), remaining, "usage.slots_more")
+    lines = [heading]
+    for section in sections[:shown]:
+        lines.extend(section)
+    if notice:
+        lines.append(notice)
+    lines.extend(codex_lines)
     return "\n".join(lines)
 
 

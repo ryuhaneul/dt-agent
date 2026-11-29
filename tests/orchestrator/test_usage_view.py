@@ -8,10 +8,11 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from ductor_bot.config import AgentConfig
-from ductor_bot.i18n import init, t
 from ductor_bot.cli.claude_usage import SlotUsage, UsageWindow
 from ductor_bot.cli.codex_usage import CodexUsage, CodexWindow
+from ductor_bot.config import AgentConfig
+from ductor_bot.i18n import LANGUAGES, init, t
+from ductor_bot.messenger.telegram.formatting import TELEGRAM_MSG_LIMIT
 from ductor_bot.orchestrator.selectors.usage_view import (
     render_account_usage_lines,
     render_usage,
@@ -256,3 +257,36 @@ def test_fable_usage_follows_regular_windows_in_both_chat_views(tmp_path):
     lines = render_usage(config, slots, codex, now=now).splitlines()
     start = lines.index(heading) + 1
     assert lines[start : start + 3] == expected
+
+
+@pytest.mark.parametrize("locale", LANGUAGES)
+def test_usage_omits_slots_that_do_not_fit(tmp_path, locale):
+    init(locale)
+    config, sample_slots, codex = sample()
+    names = [f"claude-{index:025d}" for index in range(60)]
+    slots = dict.fromkeys(names, sample_slots["claude-main"])
+    config.ductor_home = str(tmp_path)
+    config.claude_accounts = names
+    now = stamp(21, 13, 30)
+    first_slot_config = config.model_copy(update={"claude_accounts": names[:1]})
+
+    for codex_state in (None, codex):
+        body = render_usage(config, slots, codex_state, now=now)
+        assert len(body.encode("utf-16-le")) // 2 <= TELEGRAM_MSG_LIMIT
+        first_slot = render_usage(first_slot_config, slots, codex_state, now=now)
+        first_section, codex_section = first_slot.split("\nCodex", 1)
+        assert body.startswith(first_section + "\n")
+        assert body.endswith("\nCodex" + codex_section)
+        slot_titles = [line for line in body.splitlines() if line.startswith("Claude · ")]
+        shown = len(slot_titles)
+        assert 0 < shown < len(names)
+        assert [line.split()[2] for line in slot_titles] == names[:shown]
+        summary = t("usage.slots_more", n=len(names) - shown)
+        assert len(summary) <= 32
+        assert body.endswith(f"\n{summary}\nCodex{codex_section}")
+
+
+def test_selector_message_limit_matches_telegram():
+    from ductor_bot.orchestrator.selectors.models import SELECTOR_MSG_LIMIT
+
+    assert SELECTOR_MSG_LIMIT == TELEGRAM_MSG_LIMIT

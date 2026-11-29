@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from html import escape
 from pathlib import Path
 from threading import Lock
+from typing import TYPE_CHECKING
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -24,8 +27,17 @@ from ductor_bot.cli.claude_accounts import (
 from ductor_bot.cli.claude_usage import UsageStore, usage_file_path
 from ductor_bot.config import AgentConfig, resolve_user_timezone
 from ductor_bot.i18n import t
-from ductor_bot.orchestrator.selectors.models import Button, ButtonGrid, SelectorResponse
-from ductor_bot.orchestrator.selectors.usage_view import render_account_usage_lines
+from ductor_bot.orchestrator.selectors.models import (
+    SELECTOR_MSG_LIMIT,
+    Button,
+    ButtonGrid,
+    SelectorResponse,
+    utf16_length,
+)
+from ductor_bot.orchestrator.selectors.usage_view import render_account_usage_lines, slot_omission
+
+if TYPE_CHECKING:
+    from ductor_bot.cli.claude_usage import SlotUsage
 
 logger = logging.getLogger(__name__)
 
@@ -286,10 +298,40 @@ def _model_cooldown_lines(
     return lines
 
 
-# API key slots skip the OAuth usage line, which adds one branch.
-def _build_page(  # noqa: C901
-    home: Path, config: AgentConfig, note: str = ""
-) -> SelectorResponse:
+def _account_plain_html_length(text: str) -> int:
+    """Budget escaped text, including underscore emphasis in a slot name."""
+    escaped = escape(text)
+    italics = re.findall(r"(?<!\w)_(?!_)(.+?)(?<!_)_(?!\w)", escaped)
+    return utf16_length(escaped) + 5 * len(italics)
+
+
+def _account_slot_details(
+    details: list[str],
+    usage: SlotUsage | None,
+    config: AgentConfig,
+    now: float,
+    *,
+    kind: SlotKind,
+) -> tuple[list[str], int]:
+    # <code></code> replaces two backticks in each named model line.
+    html_extra = 11 * sum("`" in line for line in details)
+    if kind == "oauth":
+        try:
+            usage_lines = render_account_usage_lines(usage, config, now=now)
+        except Exception as exc:
+            logger.warning("Account usage display failed: %s", type(exc).__name__)
+            usage_lines = []
+        if usage_lines:
+            details.extend(["```", *usage_lines, "```"])
+            # <pre></pre> replaces two fences and their opening newline.
+            html_extra += 4
+        else:
+            details.append("   " + t("usage.account_empty"))
+    length = utf16_length(escape("".join(f"\n{line}" for line in details))) + html_extra
+    return details, length
+
+
+def _build_page(home: Path, config: AgentConfig, note: str = "") -> SelectorResponse:
     accounts = claude_slots.read_accounts(home)
     current = AgentConfig(
         claude_accounts=[*accounts, *claude_slots.unregistered_slots(home, accounts)]
@@ -304,6 +346,11 @@ def _build_page(  # noqa: C901
     timezone = resolve_user_timezone(config.user_timezone)
     if not slots:
         lines.extend(["", t("accounts.empty")])
+    tail = ["", t("accounts.subagent_note")]
+    # The initial send splits the HTML itself, before Telegram interprets its tags.
+    remaining = SELECTOR_MSG_LIMIT - _account_plain_html_length("\n".join([*lines, *tail]))
+    sections: list[list[str]] = []
+    lengths: list[int] = []
     for index, slot in enumerate(slots):
         name = slot["name"]
         directory = host_slot_config_dir(home, name)
@@ -325,18 +372,17 @@ def _build_page(  # noqa: C901
         cooldown = _cooldown_summary(slot, now, timezone)
         priority = index < len(accounts)
         unused = "" if priority else " · " + t("accounts.unused")
-        lines.append(f"{index + 1}. {name}  {auth} · {cooldown}{unused}")
-        lines.extend(_model_cooldown_lines(models, timezone))
-        if kind == "oauth":
-            try:
-                usage_lines = render_account_usage_lines(usage.get(name), config, now=now)
-            except Exception as exc:
-                logger.warning("Account usage display failed: %s", type(exc).__name__)
-                usage_lines = []
-            if usage_lines:
-                lines.extend(["```", *usage_lines, "```"])
-            else:
-                lines.append("   " + t("usage.account_empty"))
+        title = f"{index + 1}. {name}  {auth} · {cooldown}{unused}"
+        details, details_length = _account_slot_details(
+            _model_cooldown_lines(models, timezone), usage.get(name), config, now, kind=kind
+        )
+        length = 1 + _account_plain_html_length(title) + details_length
+        if length > remaining:
+            break
+        sections.append([title, *details])
+        lengths.append(length)
+        remaining -= length
+
         candidates: list[Button | None] = []
         if priority and index > 0:
             candidates.extend(
@@ -350,9 +396,19 @@ def _build_page(  # noqa: C901
         if priority and ((reset is not None and reset > now) or models):
             candidates.append(_slot_button(t("accounts.btn_clear", name=name), "c", name))
         candidates.extend(_slot_change_buttons(home, name, kind, has_oauth_credentials))
-        buttons = [button for button in candidates if button is not None]
-        if buttons:
-            rows.append(buttons)
-    lines.extend(["", t("accounts.subagent_note")])
+        rows.append([button for button in candidates if button is not None])
+
+    shown, notice = slot_omission(
+        lengths,
+        len(slots),
+        remaining,
+        "accounts.slots_more",
+        line_length=_account_plain_html_length,
+    )
+    lines.extend(line for section in sections[:shown] for line in section)
+    if notice:
+        lines.append(notice)
+    lines.extend(tail)
+    rows = [row for row in rows[:shown] if row]
     rows.append([Button(text=t("accounts.btn_refresh"), callback_data="acs:r")])
     return SelectorResponse(text="\n".join(lines), buttons=ButtonGrid(rows=rows))
