@@ -724,13 +724,14 @@ class Orchestrator:
         self._wire_background_gate()
 
     def _wire_background_gate(self) -> None:
-        """Give the background observer the session gate (idempotent, order independent).
+        """Give the background observer the Named session registry and any connected gate.
 
         Called when the gates are connected and again before every named background submit, so
         it does not matter whether the observer existed before the gates were connected.
         """
         if self._observers.background is not None:
             self._observers.background.set_autocompact_resolver(partial(_topic_autocompact, self))
+            self._observers.background.set_sessions(self._named_sessions)
         if self._session_gates is not None and self._observers.background is not None:
             self._observers.background.set_session_gate(
                 self.reserve_interagent_session, self._named_sessions

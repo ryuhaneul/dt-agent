@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import errno
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -18,7 +20,7 @@ from ductor_bot.messenger.telegram.transport import TelegramTransport
 from ductor_bot.multiagent.session_gate import GateCancelled, SessionGateRegistry
 from ductor_bot.multiagent.stack import AgentStack
 from ductor_bot.orchestrator import lifecycle
-from ductor_bot.orchestrator.core import Orchestrator
+from ductor_bot.orchestrator.core import NamedSessionRequest, Orchestrator
 from ductor_bot.orchestrator.flows import named_session_flow, named_session_streaming
 from ductor_bot.orchestrator.injection import _get_or_create_interagent_session
 from ductor_bot.orchestrator.observers import ObserverManager
@@ -411,6 +413,135 @@ async def _drain(bg) -> None:
     await _settle()
 
 
+def _named_session_states(
+    orch: Orchestrator, session: NamedSession
+) -> tuple[tuple[str, str, int], tuple[str, str, int]]:
+    [stored] = json.loads(orch.paths.named_sessions_path.read_text())["sessions"]
+    return (
+        (session.status, session.session_id, session.message_count),
+        (stored["status"], stored["session_id"], stored["message_count"]),
+    )
+
+
+@pytest.mark.parametrize("delivery", ["handled", "missing", "raises"])
+async def test_ungated_background_named_session_stores_before_delivery(
+    orch: Orchestrator, delivery: str
+) -> None:
+    bg = orch._observers.background
+    assert bg is not None
+    assert orch._session_gates is None
+    snapshots = []
+
+    async def on_result(_result: BackgroundResult) -> None:
+        snapshots.append(_named_session_states(orch, session))
+        if delivery == "raises":
+            msg = "delivery failed"
+            raise RuntimeError(msg)
+
+    if delivery != "missing":
+        bg.set_result_handler(on_result)
+
+    _, name = orch.submit_named_session(
+        CHAT, "background", NamedSessionRequest(message_id=1, thread_id=5, transport="mx")
+    )
+    session = orch.named_sessions.get(CHAT, name)
+    assert session is not None
+    await _drain(bg)
+
+    expected = ("idle", "sid-background", 1)
+    assert snapshots == ([] if delivery == "missing" else [(expected, expected)])
+    assert _named_session_states(orch, session) == (expected, expected)
+
+
+async def test_background_named_session_stores_once_when_delivery_is_cancelled(
+    orch: Orchestrator,
+) -> None:
+    session = orch.named_sessions.create(
+        CHAT, "claude", "opus", "initial", key=SessionKey.for_transport("mx", CHAT, 5)
+    )
+    orch.named_sessions.update_after_response(CHAT, session.name, "initial-id")
+    bg = orch._observers.background
+    assert bg is not None
+    delivery_started = asyncio.Event()
+    hold_delivery = asyncio.Event()
+
+    async def on_result(result: BackgroundResult) -> None:
+        if result.status == "ok":
+            delivery_started.set()
+            await hold_delivery.wait()
+
+    bg.set_result_handler(on_result)
+    orch.submit_named_followup_bg(CHAT, session.name, "background", 1, None)
+    expected = ("idle", "sid-background", 2)
+    try:
+        await asyncio.wait_for(delivery_started.wait(), 5)
+        assert _named_session_states(orch, session) == (expected, expected)
+    finally:
+        await bg.cancel_all(CHAT)
+
+    assert _named_session_states(orch, session) == (expected, expected)
+
+
+async def test_background_named_session_delivers_success_when_storage_fails(
+    orch: Orchestrator,
+) -> None:
+    session = orch.named_sessions.create(
+        CHAT, "claude", "opus", "initial", key=SessionKey.for_transport("mx", CHAT, 5)
+    )
+    orch.named_sessions.update_after_response(CHAT, session.name, "initial-id")
+    bg = orch._observers.background
+    assert bg is not None
+    handler = AsyncMock()
+    bg.set_result_handler(handler)
+    orch.submit_named_followup_bg(CHAT, session.name, "background", 1, None)
+
+    with patch(
+        "ductor_bot.session.named.atomic_json_save",
+        side_effect=OSError(errno.ENOSPC, "No space left on device"),
+    ) as save:
+        await _drain(bg)
+
+    save.assert_called_once()
+    assert session.message_count == 2
+    handler.assert_awaited_once()
+    result = handler.await_args.args[0]
+    assert result.status == "ok"
+    assert result.result_text == "done background"
+
+
+@pytest.mark.parametrize("outcome", ["aborted", "error:cli"])
+async def test_ungated_background_named_session_stores_terminal_failure(
+    orch: Orchestrator, outcome: str
+) -> None:
+    session = orch.named_sessions.create(
+        CHAT, "claude", "opus", "initial", key=SessionKey.for_transport("sl", CHAT, 5)
+    )
+    orch.named_sessions.update_after_response(CHAT, session.name, "initial-id")
+    bg = orch._observers.background
+    assert bg is not None
+    handler = AsyncMock()
+    bg.set_result_handler(handler)
+    if outcome == "aborted":
+        orch.test_cli.gate("background")
+    else:
+        orch._cli_service.execute = AsyncMock(
+            return_value=AgentResponse(result="CLI failed", is_error=True)
+        )
+
+    orch.submit_named_followup_bg(CHAT, session.name, "background", 1, None)
+    if outcome == "aborted":
+        try:
+            await _until(lambda: orch.test_cli.running == 1)
+        finally:
+            await bg.cancel_all(CHAT)
+    await _drain(bg)
+
+    handler.assert_awaited_once()
+    assert handler.await_args.args[0].status == outcome
+    expected = ("idle", "initial-id", 2)
+    assert _named_session_states(orch, session) == (expected, expected)
+
+
 async def test_foreground_named_turn_yields_to_background_submitted_during_auth(
     orch: Orchestrator, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -599,7 +730,7 @@ async def test_telegram_transport_leaves_storing_inter_agent_responses_to_the_ob
         await transport._deliver_background(ia_env)  # type: ignore[arg-type]
         named.update_after_response.assert_not_called()
         await transport._deliver_background(user_env)  # type: ignore[arg-type]
-    named.update_after_response.assert_called_once_with(5, "redowl", "s2")
+    named.update_after_response.assert_not_called()
 
 
 # -- eviction protection and the end of a session ----------------------------------------

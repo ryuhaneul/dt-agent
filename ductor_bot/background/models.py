@@ -42,6 +42,7 @@ class BackgroundTask:
     session_name: str = ""
     resume_session_id: str = ""
     message_count: int = 0
+    response_stored: bool = False
 
 
 @dataclass(slots=True)
