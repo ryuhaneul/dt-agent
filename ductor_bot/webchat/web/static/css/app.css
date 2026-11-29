@@ -665,6 +665,7 @@ dialog::backdrop{background:rgba(0,0,0,.45);backdrop-filter:blur(2px)}
   .slot-chip[data-narrow-cooldown]{overflow:clip}
   .slot-chips{overflow:clip;overflow-clip-margin:4px}
   .slot-chip[data-primary] .slot-name{min-width:0}
+  .slot-chip[data-primary]:has(.slot-model-label) .slot-name{min-width:3ch}
   .slot-chip[data-primary][data-status="cooldown"] .slot-mini{flex-shrink:1;min-width:32px}
   .slot-chip[data-wrap-cooldown]{display:inline-grid;grid-template-columns:auto minmax(0,max-content) 1fr;align-content:center;row-gap:0;line-height:14px;width:var(--slot-cooldown-width)}
   .slot-chip[data-wrap-cooldown] .slot-name{grid-area:1 / 2}

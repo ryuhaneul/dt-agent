@@ -1551,50 +1551,60 @@ async function checkLongCooldownModels(browser) {
     }
     console.log('Long Claude model names: 375px in 9 locales, and 1280/768/375px with no header overlap or popover overflow.');
 
+    const measureSlot = () => chip.evaluate(button => {
+      const bounds = button.getBoundingClientRect();
+      const otherButtons = [...document.querySelectorAll('.bar button')]
+        .filter(other => other !== button && other.getClientRects().length);
+      const more = document.querySelector('[data-slot-more]:not([hidden])');
+      function part(selector, measureText = true) {
+        const el = button.querySelector(selector);
+        const box = el.getBoundingClientRect();
+        const text = document.createRange();
+        text.selectNodeContents(el);
+        const ink = measureText ? text.getBoundingClientRect() : box;
+        // Count visible text, allowing ellipsis inside the slot name box.
+        const left = Math.max(ink.left, box.left);
+        const right = Math.min(ink.right, box.right);
+        const overlap = other => {
+          if (!other || right <= left) return 0;
+          const target = other.getBoundingClientRect();
+          return ink.top < target.bottom && ink.bottom > target.top
+            ? Math.max(0, Math.min(right, target.right) - Math.max(left, target.left)) : 0;
+        };
+        return {
+          outside: right > left ? Math.max(0, bounds.left - left, right - bounds.right) : 0,
+          moreOverlap: overlap(more),
+          buttonOverlap: Math.max(0, ...otherButtons.map(overlap)),
+          width: box.width,
+          clipped: el.scrollWidth > el.clientWidth,
+        };
+      }
+      const probe = document.createElement('span');
+      probe.style.cssText = 'position:absolute;visibility:hidden;width:3ch;font:inherit';
+      button.querySelector('.slot-name').append(probe);
+      const minName = probe.getBoundingClientRect().width;
+      probe.remove();
+      return {
+        minName,
+        name: part('.slot-name'),
+        label: part('.slot-model-label'),
+        usage: part('.slot-usage', false),
+        chipOverflow: Math.max(0, button.scrollWidth - button.clientWidth),
+        more: more?.firstElementChild.textContent,
+      };
+    });
+
+    const longSlot = 'claude-production-operations-team-east-01';
     locale = 'ko';
     model = 'fable';
-    name = 'claude-production-operations-team-east-01';
+    name = longSlot;
     await page.setViewportSize({ width: 1280, height: 844 });
     await load();
     const samples = [];
     for (const width of [1280, 768, 375]) {
       await page.setViewportSize({ width, height: 844 });
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      const layout = await chip.evaluate(button => {
-        const bounds = button.getBoundingClientRect();
-        const otherButtons = [...document.querySelectorAll('.bar button')]
-          .filter(other => other !== button && other.getClientRects().length);
-        const more = document.querySelector('[data-slot-more]:not([hidden])');
-        function part(selector) {
-          const el = button.querySelector(selector);
-          const box = el.getBoundingClientRect();
-          const text = document.createRange();
-          text.selectNodeContents(el);
-          const ink = text.getBoundingClientRect();
-          // Count visible text, allowing ellipsis inside the slot name box.
-          const left = Math.max(ink.left, box.left);
-          const right = Math.min(ink.right, box.right);
-          const overlap = other => {
-            if (!other || right <= left) return 0;
-            const target = other.getBoundingClientRect();
-            return ink.top < target.bottom && ink.bottom > target.top
-              ? Math.max(0, Math.min(right, target.right) - Math.max(left, target.left)) : 0;
-          };
-          return {
-            outside: right > left ? Math.max(0, bounds.left - left, right - bounds.right) : 0,
-            moreOverlap: overlap(more),
-            buttonOverlap: Math.max(0, ...otherButtons.map(overlap)),
-            width: box.width,
-            clipped: el.scrollWidth > el.clientWidth,
-          };
-        }
-        return {
-          name: part('.slot-name'),
-          label: part('.slot-model-label'),
-          chipOverflow: Math.max(0, button.scrollWidth - button.clientWidth),
-          more: more?.firstElementChild.textContent,
-        };
-      });
+      const layout = await measureSlot();
       samples.push({ width, ...layout });
     }
     console.log(`Long Claude slot name: ${JSON.stringify(samples)}`);
@@ -1608,6 +1618,27 @@ async function checkLongCooldownModels(browser) {
         JSON.stringify(sample),
       );
     }
+
+    const knownModel = 'claude-sonnet-4-6-20261028';
+    for (const [width, language, slotName, modelName] of [
+      [1280, 'de', 'claude', knownModel],
+      [1181, 'de', longSlot, 'fable'],
+      [1280, 'nl', longSlot, knownModel],
+    ]) {
+      locale = language;
+      name = slotName;
+      model = modelName;
+      await page.setViewportSize({ width, height: 844 });
+      await load();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const layout = await measureSlot();
+      assert.ok(
+        layout.name.width >= layout.minName && layout.label.width > 0 && !layout.chipOverflow
+          && [layout.name, layout.label, layout.usage].every(part => !part.outside && !part.buttonOverlap),
+        JSON.stringify({ width, locale, slotName, model, ...layout }),
+      );
+    }
+    console.log('Current Claude slot name: at least 3ch with the model label in all 3 desktop cases.');
   } finally {
     await page.close();
   }
