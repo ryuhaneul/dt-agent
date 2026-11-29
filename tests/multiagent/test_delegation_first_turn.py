@@ -86,8 +86,9 @@ async def test_new_named_background_dispatch_never_borrows_foreground(
             assert not body.get("ia_turn")
             mode = "async" if tool_name == "ask_agent_async.py" else "sync"
             tid = await dispatch_payload(bus, body, mode=mode)
-            if tid:
-                await asyncio.wait_for(bus._async_tasks[tid].asyncio_task, 1)
+            # The bus drops the entry once the task is done, which can be during the request.
+            if tid and (dispatched := bus._async_tasks.get(tid)) is not None:
+                await asyncio.wait_for(dispatched.asyncio_task, 1)
             return AgentResponse(result="research complete", session_id="actual-new-named-id")
         private_requests.append(request)
         return AgentResponse(result="clarification from selected session", session_id="source-42")
