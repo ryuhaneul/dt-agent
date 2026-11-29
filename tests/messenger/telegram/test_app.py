@@ -1229,6 +1229,29 @@ class TestWatchRestartMarker:
         assert tg_bot._exit_code == EXIT_RESTART
         tg_bot._dp.stop_polling.assert_called_once()
 
+    async def test_retries_after_consecutive_marker_errors(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from ductor_bot.infra.restart import EXIT_RESTART
+
+        tg_bot, _ = _make_tg_bot()
+        orch = _make_orchestrator()
+        orch.paths.ductor_home = tmp_path
+        tg_bot._orchestrator = orch
+        tg_bot._dp.stop_polling = AsyncMock(side_effect=asyncio.CancelledError)
+
+        with (
+            patch.object(asyncio, "sleep", new_callable=AsyncMock),
+            patch.object(asyncio, "to_thread", new_callable=AsyncMock) as mock_to_thread,
+        ):
+            mock_to_thread.side_effect = [IsADirectoryError, IsADirectoryError, True]
+            await tg_bot._watch_restart_marker()
+
+        assert mock_to_thread.await_count == 3
+        assert caplog.messages.count("Failed to consume restart marker") == 1
+        assert tg_bot._exit_code == EXIT_RESTART
+        tg_bot._dp.stop_polling.assert_called_once()
+
     async def test_handles_cancellation(self) -> None:
         tg_bot, _ = _make_tg_bot()
         orch = _make_orchestrator()

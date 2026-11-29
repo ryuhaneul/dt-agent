@@ -80,12 +80,18 @@ def write_restart_marker(*, marker_path: Path) -> None:
 def consume_restart_marker(*, marker_path: Path, at_startup: bool = False) -> bool:
     """Check and delete the restart marker. Returns True if it existed.
 
+    Delete the marker before marking shutdown so a failed deletion leaves the bot running.
+    If the shutdown hook fails, log the error and proceed with the restart.
+
     A marker found while starting up asks for nothing to stop: only a running agent
     (``at_startup=False``) treats it as the start of its shutdown.
     """
     if not marker_path.exists():
         return False
-    if not at_startup:
-        _restart_requested(marker_path)
     marker_path.unlink(missing_ok=True)
+    if not at_startup:
+        try:
+            _restart_requested(marker_path)
+        except Exception:
+            logger.exception("Restart hook failed")
     return True

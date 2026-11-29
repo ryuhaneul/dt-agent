@@ -133,6 +133,45 @@ class TestRestartMarker:
         marker = tmp_path / "restart-requested"
         assert consume_restart_marker(marker_path=marker) is False
 
+    def test_consume_skips_hook_when_unlink_fails(self, tmp_path: Path) -> None:
+        from ductor_bot.infra.restart import (
+            consume_restart_marker,
+            register_restart_hook,
+            unregister_restart_hook,
+        )
+
+        marker = tmp_path / "restart-requested"
+        marker.mkdir()
+        hook = Mock()
+        register_restart_hook(tmp_path, hook)
+        try:
+            with pytest.raises(IsADirectoryError):
+                consume_restart_marker(marker_path=marker)
+            hook.assert_not_called()
+        finally:
+            unregister_restart_hook(tmp_path)
+
+    def test_consume_succeeds_when_hook_fails(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from ductor_bot.infra.restart import (
+            consume_restart_marker,
+            register_restart_hook,
+            unregister_restart_hook,
+        )
+
+        marker = tmp_path / "restart-requested"
+        marker.touch()
+        hook = Mock(side_effect=RuntimeError("hook failed"))
+        register_restart_hook(tmp_path, hook)
+        try:
+            assert consume_restart_marker(marker_path=marker) is True
+            assert not marker.exists()
+            hook.assert_called_once()
+            assert caplog.messages == ["Restart hook failed"]
+        finally:
+            unregister_restart_hook(tmp_path)
+
 
 class TestExitRestart:
     """Test the EXIT_RESTART constant."""
