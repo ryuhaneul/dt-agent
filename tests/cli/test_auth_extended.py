@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ductor_bot.cli import auth
 from ductor_bot.cli.auth import (
     AuthStatus,
     check_all_auth,
@@ -30,6 +31,8 @@ def test_check_codex_auth_installed(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 def test_check_all_auth_returns_both(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setattr(auth, "_claude_cli_logged_in", lambda: False)
+    monkeypatch.setattr(auth, "_grok_cli_logged_in", lambda _binary: False)
     results = check_all_auth()
     assert "claude" in results
     assert "codex" in results
