@@ -947,7 +947,12 @@ async def start():
 supervisor = MagicMock()
 supervisor.start = start
 supervisor.stop_all = AsyncMock()
-with patch('ductor_bot.logging_config.setup_logging'), patch('ductor_bot.infra.feature_deps.check_feature_deps', return_value={}), patch('ductor_bot.multiagent.supervisor.AgentSupervisor', return_value=supervisor):
+with (
+    patch('ductor_bot.logging_config.setup_logging'),
+    patch('ductor_bot.infra.feature_deps.check_feature_deps', return_value={}),
+    patch('ductor_bot.multiagent.supervisor.AgentSupervisor', return_value=supervisor),
+    patch('ductor_bot.cli.auth.check_all_auth', return_value={}),
+):
     start_bot()
 """
     result = subprocess.run(
