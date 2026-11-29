@@ -4,6 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+SELECTOR_MSG_LIMIT = 4096
+
+
+def utf16_length(text: str) -> int:
+    """Count UTF-16 code units for the selector message budget."""
+    return len(text.encode("utf-16-le")) // 2
+
 
 @dataclass(frozen=True, slots=True)
 class Button:

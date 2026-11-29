@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 from datetime import datetime
+from html import unescape
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
@@ -979,3 +981,48 @@ async def test_accounts_show_scoped_cooldowns_and_clear_model_only_slot(page, la
         html = call.kwargs["text"]
         assert expected_line in html
         assert "<pre>" in html and "</pre>" in html
+
+
+@pytest.mark.parametrize(
+    ("webchat_enabled", "omission_key"),
+    [(True, "accounts.slots_more"), (False, "usage.slots_more")],
+)
+async def test_accounts_omit_slots_and_controls_that_do_not_fit(page, webchat_enabled, omission_key):
+    from ductor_bot.messenger.telegram.formatting import (
+        TELEGRAM_MSG_LIMIT,
+        markdown_to_telegram_html,
+        split_html_message,
+    )
+
+    selector, home, config = page
+    config.user_timezone = "UTC"
+    config.webchat.enabled = webchat_enabled
+    names = [f"claude-{index:025d}" for index in range(60)]
+    home = home / "many"
+    config_path = home / "config" / "config.json"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(json.dumps({"claude_accounts": names}))
+    windows = {
+        "five_hour": {"utilization": 0.24, "resetsAt": int(NOW + 3600)},
+        "seven_day": {"utilization": 0.62, "resetsAt": int(NOW + 86400)},
+    }
+    for name in names:
+        _save_usage(home, name, windows)
+
+    note = t("accounts.stale")
+    response = await selector.handle_account_callback(home, config, "acs:stale")
+    converted = markdown_to_telegram_html(response.text)
+    visible = unescape(re.sub(r"<[^>]+>", "", converted))
+    assert len(converted.encode("utf-16-le")) // 2 <= TELEGRAM_MSG_LIMIT
+    assert split_html_message(converted) == [converted]
+    assert len(visible.encode("utf-16-le")) // 2 <= TELEGRAM_MSG_LIMIT
+    lines = _slot_lines(response.text, note=note)
+    shown = re.findall(r"^\d+\. (claude-\d{25})  ", response.text, re.MULTILINE)
+    assert 0 < len(shown) < len(names)
+    assert shown == names[: len(shown)]
+    assert lines[-1] == t(omission_key, n=len(names) - len(shown))
+    rows = response.buttons.rows
+    assert len(rows) == len(shown) + 1
+    for name, row in zip(shown, rows[:-1], strict=True):
+        assert {button.callback_data.rsplit(":", 1)[-1] for button in row} == {name}
+    assert [button.callback_data for button in rows[-1]] == ["acs:r"]
