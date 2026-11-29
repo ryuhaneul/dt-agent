@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 
 UsageStatus = Literal["allowed", "allowed_warning", "rejected"]
 _WINDOW_NAMES = frozenset({"five_hour", "seven_day"})
+_MODEL_WINDOW_NAMES = frozenset({"seven_day_overage_included"})
+_SUPPORTED_WINDOW_NAMES = _WINDOW_NAMES | _MODEL_WINDOW_NAMES
 
 
 class UsageWindow(BaseModel):
@@ -89,8 +91,13 @@ def _windows(info: dict[str, Any], captured_at: int) -> tuple[dict[str, UsageWin
         raw = info["unifiedWindows"]
         if not isinstance(raw, dict):
             return {}, True
-        raw_windows = {name: value for name, value in raw.items() if name in _WINDOW_NAMES}
-    elif isinstance(info.get("rateLimitType"), str) and info["rateLimitType"] in _WINDOW_NAMES:
+        raw_windows = {
+            name: value for name, value in raw.items() if name in _SUPPORTED_WINDOW_NAMES
+        }
+    elif (
+        isinstance(info.get("rateLimitType"), str)
+        and info["rateLimitType"] in _SUPPORTED_WINDOW_NAMES
+    ):
         if "utilization" in info or "resetsAt" in info:
             raw_windows = {info["rateLimitType"]: info}
     else:
@@ -120,9 +127,12 @@ def parse_usage_event(event: object, *, captured_at: int | None = None) -> SlotU
     captured = int(time.time()) if captured_at is None else captured_at
     windows, invalid = _windows(info, captured)
     rate_type = info.get("rateLimitType")
-    if rate_type is not None and (not isinstance(rate_type, str) or rate_type not in _WINDOW_NAMES):
-        invalid = True
-        rate_type = None
+    if rate_type is not None:
+        if not isinstance(rate_type, str) or rate_type not in _SUPPORTED_WINDOW_NAMES:
+            invalid = True
+            rate_type = None
+        elif rate_type in _MODEL_WINDOW_NAMES:
+            rate_type = None
     if invalid:
         logger.warning("Ignored malformed Claude usage values")
     else:

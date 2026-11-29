@@ -233,3 +233,26 @@ def test_detached_api_key_usage_shows_disconnected_label(tmp_path):
 
     assert f"Claude · {slot.name}\n{t('accounts.api_key_detached')}\nCodex" in text
     assert t("usage.empty") not in text
+
+
+def test_fable_usage_follows_regular_windows_in_both_chat_views(tmp_path):
+    config, slots, codex = sample()
+    config.ductor_home = str(tmp_path)
+    usage = slots["claude-main"]
+    usage.status = "rejected"
+    usage.rate_limit_type = None
+    usage.windows["seven_day_overage_included"] = usage.windows["seven_day"].model_copy()
+    now = stamp(21, 13, 30)
+    expected = [
+        " 5h █░░░░░░░░░  11%  14:30",
+        " 7d ░░░░░░░░░░   2%  10/28 06:00",
+        "Fbl ░░░░░░░░░░   2%  10/28 06:00",
+    ]
+    assert render_account_usage_lines(usage, config, now=now) == [
+        *expected,
+        t("usage.captured", time="13:25"),
+    ]
+    heading = "Claude · claude-main · " + t("usage.captured", time="13:25")
+    lines = render_usage(config, slots, codex, now=now).splitlines()
+    start = lines.index(heading) + 1
+    assert lines[start : start + 3] == expected
