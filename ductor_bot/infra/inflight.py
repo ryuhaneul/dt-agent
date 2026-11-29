@@ -147,10 +147,27 @@ class InflightTracker:
 
     def _load_raw(self) -> dict[str, Any]:
         """Load the raw turns dict from disk."""
-        raw = load_json(self._path)
+        try:
+            raw: object = load_json(self._path)
+        except UnicodeDecodeError:
+            logger.warning("In-flight state file is not valid UTF-8: %s", self._path)
+            return {}
         if raw is None:
+            return {}
+        if not isinstance(raw, dict):
+            logger.warning("Unexpected in-flight state file format: %s", self._path)
             return {}
         turns = raw.get("turns")
         if not isinstance(turns, dict):
             return {}
-        return dict(turns)
+
+        readable_turns: dict[str, Any] = {}
+        for key, entry in turns.items():
+            try:
+                _turn_from_dict(entry)
+            except (AttributeError, OverflowError, RecursionError, TypeError, ValueError):
+                continue
+            readable_turns[key] = entry
+        if len(readable_turns) != len(turns):
+            logger.warning("Skipped unreadable entries in in-flight state file: %s", self._path)
+        return readable_turns

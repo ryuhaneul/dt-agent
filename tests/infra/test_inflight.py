@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+import pytest
 
 from ductor_bot.infra.inflight import InflightTracker, InflightTurn
 
@@ -118,6 +121,41 @@ class TestEdgeCases:
         path.write_text("not json {{{")
         tracker = InflightTracker(path)
         assert tracker.load_interrupted(max_age_seconds=9999) == []
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            pytest.param(b"[]", id="top-level-list"),
+            pytest.param(b'{"turns": {"1": null}}', id="null-entry"),
+            pytest.param(b'{"turns": {"1": {"chat_id": "x"}}}', id="non-numeric-chat-id"),
+            pytest.param(b'{"turns": {"1": {"chat_id": null}}}', id="null-chat-id"),
+            pytest.param(b"\xff\xfe{", id="invalid-utf8"),
+        ],
+    )
+    def test_unreadable_turns_return_empty(self, tmp_path: Path, content: bytes) -> None:
+        path = tmp_path / "inflight.json"
+        path.write_bytes(content)
+        tracker = InflightTracker(path)
+
+        assert tracker.active_scopes() == []
+        assert tracker.load_interrupted(max_age_seconds=9999) == []
+
+    def test_mixed_turns_keep_only_readable_entries(self, tmp_path: Path) -> None:
+        path = tmp_path / "inflight.json"
+        tracker = InflightTracker(path)
+        turn = _make_turn(chat_id=100)
+        tracker.begin(turn)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["turns"]["1"] = None
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+        assert tracker.active_scopes() == [(100, None)]
+        assert tracker.load_interrupted(max_age_seconds=9999) == [turn]
+
+        tracker.begin(_make_turn(chat_id=200))
+
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved["turns"].keys() == {"100", "200"}
 
     def test_clear_removes_file(self, tmp_path: Path) -> None:
         tracker = InflightTracker(tmp_path / "inflight.json")
