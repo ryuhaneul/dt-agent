@@ -2869,6 +2869,23 @@ for(let i=0;i<65&&timers.size;i++){const tick=timers.values().next().value;timer
 assert.equal(timers.size,0,'unknown authentication must not poll forever');
 assert.ok(calls.filter(call=>call.path==='/cli-login/status').length-statusBefore<=60);
 get('cliLoginDlg').close();
+module.namespace.openCliLogin();await flush();
+await get('cliProviders').children[0].children[0].children.at(-1).emit('click');
+const slotStarts=()=>calls.filter(call=>call.path==='/cli-login/jobs');
+const startsBefore=slotStarts().length;
+get('cliSlotName').value='a'.repeat(25);await get('cliSlotForm').emit('submit');
+await get('cliConfirmYes').emit('click');await flush();
+assert.equal(slotStarts().length,startsBefore+1);
+assert.deepEqual(slotStarts().at(-1).options.body,{provider:'claude',slot:'claude-'+'a'.repeat(25),new_slot:true});
+current.state='cancelled';get('cliLoginDlg').close();
+module.namespace.openCliLogin();await flush();
+await get('cliProviders').children[0].children[0].children.at(-1).emit('click');
+get('cliSlotName').value='a'.repeat(26);await get('cliSlotForm').emit('submit');
+if(get('cliConfirmDlg').open){await get('cliConfirmYes').emit('click');await flush()}
+assert.equal(slotStarts().length,startsBefore+1,'a 33-character name must not start a login');
+assert.equal(get('cliSlotError').hidden,false);
+assert.equal(get('cliSlotError').textContent,language+':cli_login.slot_too_long');
+get('cliLoginDlg').close();
 console.log('CLI login client contracts passed');
 """
 

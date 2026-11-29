@@ -660,7 +660,8 @@ export function initCliLogin() {
     event.preventDefault();
     const name = $('cliSlotName').value, canonical = slotName(name);
     const key = !name || !/^claude(?:-[a-z0-9][a-z0-9_-]*)?$/.test(canonical) || canonical === 'claude-slots'
-      ? 'cli_login.invalid_slot' : canonical === 'claude-api' ? 'cli_login.api_key_slot' : status?.claude_slots?.some(slot => slot.name === canonical) ? 'cli_login.duplicate_slot' : null;
+      ? 'cli_login.invalid_slot' : canonical === 'claude-api' ? 'cli_login.api_key_slot' : status?.claude_slots?.some(slot => slot.name === canonical) ? 'cli_login.duplicate_slot'
+      : canonical.length > 32 ? 'cli_login.slot_too_long' : null;
     $('cliSlotError').hidden = !key; $('cliSlotName').setAttribute('aria-invalid', String(Boolean(key)));
     if (key) { $('cliSlotError').dataset.key = key; $('cliSlotError').textContent = t(key); $('cliSlotName').focus(); return; }
     askStart({ provider: 'claude', slot: canonical, new_slot: true });

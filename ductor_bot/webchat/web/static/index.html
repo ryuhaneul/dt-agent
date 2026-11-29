@@ -236,7 +236,7 @@
     <section id="cliAccounts" class="cli-accounts" aria-labelledby="cliAccountsTitle"><div class="cli-panel-title"><h3 id="cliAccountsTitle" data-i18n="cli_login.accounts">Accounts</h3></div><div id="cliProviders"></div></section>
     <section id="cliSlot" hidden><button class="btn btn-ghost cli-back" type="button" data-cli-list data-i18n="cli_login.account_list">Accounts</button><h3 data-i18n="cli_login.slot_title">Add Claude slot</h3>
       <form id="cliSlotForm" novalidate><label class="lb" for="cliSlotName" data-i18n="cli_login.slot_name">Slot name</label><input id="cliSlotName" class="field mono" autocomplete="off" placeholder="work" aria-describedby="cliSlotHint cliSlotPreview cliSlotError" required>
-      <p class="hint" id="cliSlotHint" data-i18n="cli_login.slot_hint">Start with a lowercase letter or digit; use lowercase letters, digits, _ or -. “slots” is reserved.</p><p class="hint" id="cliSlotPreview"></p><p id="cliSlotError" class="cli-error" role="alert" hidden></p>
+      <p class="hint" id="cliSlotHint" data-i18n="cli_login.slot_hint">Start with a lowercase letter or digit; use lowercase letters, digits, _ or -. “slots” is reserved. Up to 32 characters including “claude-”.</p><p class="hint" id="cliSlotPreview"></p><p id="cliSlotError" class="cli-error" role="alert" hidden></p>
       <div class="cli-foot"><button class="btn" type="button" data-cli-list data-i18n="common.cancel">Cancel</button><button class="btn btn-primary" type="submit" data-i18n="cli_login.add_slot">Add slot</button></div></form>
     </section>
     <section id="cliProgress" hidden><div class="cli-detail-head"><h3 id="cliTarget" class="mono"></h3><span class="badge badge-warn" data-i18n="cli_login.running">Logging in</span></div>

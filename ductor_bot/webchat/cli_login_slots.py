@@ -27,6 +27,7 @@ from ductor_bot.workspace.paths import DuctorPaths
 
 logger = logging.getLogger(__name__)
 
+_MAX_NEW_CLAUDE_SLOT_NAME_LENGTH = 32
 _PRIVATE_FILES = frozenset({".credentials.json", "credentials.json", ".claude.json", ".dt-slot-id"})
 
 
@@ -129,12 +130,14 @@ class ClaudeLoginSlots:
         """Share the deletion interlock from job reservation through cleanup."""
         return slot_use_lock(host_cli_auth_dir(self._paths.ductor_home), slot, include_default=True)
 
-    def resolve_oauth_slot(self, name: str | None) -> str:
-        """Reject API key slots before reserving a web OAuth login job."""
+    def resolve_oauth_slot(self, name: str | None, *, new_slot: bool = False) -> str:
+        """Validate a slot name before reserving a web OAuth login job."""
         slot = resolve_slot_name(name)
         root = os.fspath(host_cli_auth_dir(self._paths.ductor_home))
         candidate = os.path.normpath(os.path.join(root, slot))  # noqa: PTH118 -- explicit CodeQL path normalization
         if not candidate.startswith(root + os.sep):
+            raise ValueError("invalid_slot")
+        if new_slot and len(slot) > _MAX_NEW_CLAUDE_SLOT_NAME_LENGTH:
             raise ValueError("invalid_slot")
         if slot_kind(Path(candidate)) != "oauth":
             raise ValueError("api_key_slot")
