@@ -253,9 +253,12 @@ class BackgroundObserver:
         """
         if self._sessions is not None and bg_task.session_name and not bg_task.response_stored:
             bg_task.response_stored = True
-            self._sessions.update_after_response(
-                bg_task.chat_id, bg_task.session_name, result.session_id
-            )
+            try:
+                self._sessions.update_after_response(
+                    bg_task.chat_id, bg_task.session_name, result.session_id
+                )
+            except Exception:
+                logger.exception("Failed to store background response for %s", bg_task.session_name)
         self._release_gate(bg_task.task_id)
         await self._deliver(result)
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -479,6 +480,33 @@ async def test_background_named_session_stores_once_when_delivery_is_cancelled(
         await bg.cancel_all(CHAT)
 
     assert _named_session_states(orch, session) == (expected, expected)
+
+
+async def test_background_named_session_delivers_success_when_storage_fails(
+    orch: Orchestrator,
+) -> None:
+    session = orch.named_sessions.create(
+        CHAT, "claude", "opus", "initial", key=SessionKey.for_transport("mx", CHAT, 5)
+    )
+    orch.named_sessions.update_after_response(CHAT, session.name, "initial-id")
+    bg = orch._observers.background
+    assert bg is not None
+    handler = AsyncMock()
+    bg.set_result_handler(handler)
+    orch.submit_named_followup_bg(CHAT, session.name, "background", 1, None)
+
+    with patch(
+        "ductor_bot.session.named.atomic_json_save",
+        side_effect=OSError(errno.ENOSPC, "No space left on device"),
+    ) as save:
+        await _drain(bg)
+
+    save.assert_called_once()
+    assert session.message_count == 2
+    handler.assert_awaited_once()
+    result = handler.await_args.args[0]
+    assert result.status == "ok"
+    assert result.result_text == "done background"
 
 
 @pytest.mark.parametrize("outcome", ["aborted", "error:cli"])
