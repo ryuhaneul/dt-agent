@@ -517,6 +517,47 @@ name = {'claude': '.credentials.json', 'codex': 'auth.json',
                     else:
                         self.assertIn(expected, result.stdout)
 
+    def test_new_slot_name_length(self):
+        docker = self.root / "bin/docker"
+        docker.write_text("""#!/usr/bin/env bash
+set -eu
+[[ "$1" == compose && "$2" == --project-directory ]] || exit 97
+shift 3
+case "$1" in
+    ps) echo fixture-container ;;
+    exec)
+        [[ "$2" == -e && "$3" == CLAUDE_CONFIG_DIR=* && "$4 $5 $6" == "ductor-bot claude /login" ]] || exit 98
+        printf '{}' > "$DUCTOR_HOME/.cli-auth/${3##*/}/.credentials.json"
+        ;;
+    *) exit 99 ;;
+esac
+""")
+        existing = "claude-production-operations-team-east-01"
+        auth = self.home / ".cli-auth"
+        (auth / existing).mkdir(parents=True)
+        for name, canonical, status in (
+            ("a" * 25, "claude-" + "a" * 25, 0),
+            ("a" * 26, "claude-" + "a" * 26, 2),
+            (existing, existing, 0),
+        ):
+            with self.subTest(name=name):
+                directory = auth / canonical
+                result = subprocess.run(
+                    ["bash", str(SCRIPT), "claude", name],
+                    env=self.env,
+                    input="",
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                assert result.returncode == status, result.stdout + result.stderr
+                if status == 2:
+                    assert "Claude slot name is too long" in result.stderr
+                    assert not directory.exists()
+                else:
+                    assert (directory / ".credentials.json").is_file()
+
 
 class DocumentationConsistencyTests(unittest.TestCase):
     def test_public_module_docs_omit_internal_verification_notes(self):

@@ -281,7 +281,7 @@ class CliLoginManager:
                 raise CliLoginError(400, "api_key_slot")
             if self._slots is not None:
                 try:
-                    slot = self._slots.resolve_oauth_slot(slot)
+                    slot = self._slots.resolve_oauth_slot(slot, new_slot=new_slot)
                 except ValueError as exc:
                     code = "api_key_slot" if str(exc) == "api_key_slot" else "invalid_slot"
                     raise CliLoginError(400, code) from None

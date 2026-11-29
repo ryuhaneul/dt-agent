@@ -59,6 +59,7 @@ login_text_en() {
         err_api_secret) printf '%s' $'Key {1} is unavailable. Set it with /secret set {1} and retry.' ;;
         ok_api) printf '%s' $'OK: slot claude-api uses key {1}; priority {2}.' ;;
         err_slot_name) printf '%s' $'Invalid Claude slot name; slots is reserved.' ;;
+        err_slot_too_long) printf '%s' $'Claude slot name is too long. A new slot name can have up to 32 characters including claude-.' ;;
         slots_title) printf '%s' $'=== Claude Code Slots ===' ;;
         no_slots) printf '%s' $'  (no slots found — run ./scripts/login.sh claude to create the default)' ;;
         state_auth) printf '%s' $'authenticated' ;;
@@ -129,6 +130,7 @@ login_text_de() {
         err_api_secret) printf '%s' $'Schlüssel {1} nicht verfügbar. Mit /secret set {1} setzen und erneut versuchen.' ;;
         ok_api) printf '%s' $'OK: Slot claude-api verwendet Schlüssel {1}; Priorität {2}.' ;;
         err_slot_name) printf '%s' $'Ungültiger Claude-Slotname; slots ist reserviert.' ;;
+        err_slot_too_long) printf '%s' $'Der Claude-Slotname ist zu lang. Ein neuer Slotname darf einschließlich claude- höchstens 32 Zeichen lang sein.' ;;
         slots_title) printf '%s' $'=== Claude-Code-Slots ===' ;;
         no_slots) printf '%s' $'  (keine Slots gefunden — führe ./scripts/login.sh claude aus, um den Standard-Slot anzulegen)' ;;
         state_auth) printf '%s' $'angemeldet' ;;
@@ -199,6 +201,7 @@ login_text_es() {
         err_api_secret) printf '%s' $'La clave {1} no está disponible. Configúrala con /secret set {1} y reintenta.' ;;
         ok_api) printf '%s' $'OK: el slot claude-api usa la clave {1}; prioridad {2}.' ;;
         err_slot_name) printf '%s' $'Nombre de slot Claude no válido; slots está reservado.' ;;
+        err_slot_too_long) printf '%s' $'El nombre del slot de Claude es demasiado largo. El nombre de un slot nuevo puede tener hasta 32 caracteres contando claude-.' ;;
         slots_title) printf '%s' $'=== Slots de Claude Code ===' ;;
         no_slots) printf '%s' $'  (no se encontraron slots — ejecuta ./scripts/login.sh claude para crear el predeterminado)' ;;
         state_auth) printf '%s' $'autenticado' ;;
@@ -269,6 +272,7 @@ login_text_fr() {
         err_api_secret) printf '%s' $'Clé {1} indisponible. Configure-la avec /secret set {1} puis réessaie.' ;;
         ok_api) printf '%s' $'OK : le slot claude-api utilise la clé {1} ; priorité {2}.' ;;
         err_slot_name) printf '%s' $'Nom de slot Claude invalide ; slots est réservé.' ;;
+        err_slot_too_long) printf '%s' $'Le nom du slot Claude est trop long. Le nom d’un nouveau slot peut comporter jusqu’à 32 caractères, préfixe claude- compris.' ;;
         slots_title) printf '%s' $'=== Slots Claude Code ===' ;;
         no_slots) printf '%s' $'  (aucun slot trouvé — lance ./scripts/login.sh claude pour créer celui par défaut)' ;;
         state_auth) printf '%s' $'connecté' ;;
@@ -339,6 +343,7 @@ login_text_id() {
         err_api_secret) printf '%s' $'Kunci {1} tidak tersedia. Atur dengan /secret set {1} lalu coba lagi.' ;;
         ok_api) printf '%s' $'OK: slot claude-api memakai kunci {1}; prioritas {2}.' ;;
         err_slot_name) printf '%s' $'Nama slot Claude tidak valid; slots dicadangkan.' ;;
+        err_slot_too_long) printf '%s' $'Nama slot Claude terlalu panjang. Nama slot baru boleh berisi hingga 32 karakter termasuk claude-.' ;;
         slots_title) printf '%s' $'=== Slot Claude Code ===' ;;
         no_slots) printf '%s' $'  (slot tidak ditemukan — jalankan ./scripts/login.sh claude untuk membuat slot default)' ;;
         state_auth) printf '%s' $'terautentikasi' ;;
@@ -409,6 +414,7 @@ login_text_nl() {
         err_api_secret) printf '%s' $'Sleutel {1} is niet beschikbaar. Stel deze in met /secret set {1} en probeer opnieuw.' ;;
         ok_api) printf '%s' $'OK: slot claude-api gebruikt sleutel {1}; prioriteit {2}.' ;;
         err_slot_name) printf '%s' $'Ongeldige Claude-slotnaam; slots is gereserveerd.' ;;
+        err_slot_too_long) printf '%s' $'De Claude-slotnaam is te lang. De naam van een nieuw slot mag maximaal 32 tekens bevatten, inclusief claude-.' ;;
         slots_title) printf '%s' $'=== Claude Code-slots ===' ;;
         no_slots) printf '%s' $'  (geen slots gevonden — voer ./scripts/login.sh claude uit om de standaard aan te maken)' ;;
         state_auth) printf '%s' $'aangemeld' ;;
@@ -479,6 +485,7 @@ login_text_pt() {
         err_api_secret) printf '%s' $'Chave {1} indisponível. Configure com /secret set {1} e tente novamente.' ;;
         ok_api) printf '%s' $'OK: o slot claude-api usa a chave {1}; prioridade {2}.' ;;
         err_slot_name) printf '%s' $'Nome de slot Claude inválido; slots é reservado.' ;;
+        err_slot_too_long) printf '%s' $'O nome do slot Claude é longo demais. O nome de um novo slot pode ter até 32 caracteres, incluindo claude-.' ;;
         slots_title) printf '%s' $'=== Slots do Claude Code ===' ;;
         no_slots) printf '%s' $'  (nenhum slot encontrado — execute ./scripts/login.sh claude para criar o padrão)' ;;
         state_auth) printf '%s' $'autenticado' ;;
@@ -549,6 +556,7 @@ login_text_ru() {
         err_api_secret) printf '%s' $'Ключ {1} недоступен. Задай его через /secret set {1} и повтори.' ;;
         ok_api) printf '%s' $'OK: слот claude-api использует ключ {1}; приоритет {2}.' ;;
         err_slot_name) printf '%s' $'Недопустимое имя слота Claude; slots зарезервировано.' ;;
+        err_slot_too_long) printf '%s' $'Имя слота Claude слишком длинное. Имя нового слота может содержать до 32 символов, включая claude-.' ;;
         slots_title) printf '%s' $'=== Слоты Claude Code ===' ;;
         no_slots) printf '%s' $'  (слоты не найдены — запусти ./scripts/login.sh claude, чтобы создать слот по умолчанию)' ;;
         state_auth) printf '%s' $'выполнен вход' ;;
@@ -621,6 +629,7 @@ login_text_ko() {
         err_api_secret) printf '%s' $'{1} 키를 확인할 수 없어요. /secret set {1} 으로 설정한 뒤 다시 시도하세요.' ;;
         ok_api) printf '%s' $'OK: claude-api 슬롯이 {1} 키를 사용해요. 우선순위 {2}.' ;;
         err_slot_name) printf '%s' $'잘못된 Claude 슬롯 이름입니다. slots는 예약어입니다.' ;;
+        err_slot_too_long) printf '%s' $'Claude 슬롯 이름이 너무 깁니다. 새 슬롯 이름은 claude-를 포함해 32자까지 쓸 수 있습니다.' ;;
         slots_title) printf '%s' $'=== Claude Code 슬롯 ===' ;;
         no_slots) printf '%s' $'  (슬롯이 없어요 — ./scripts/login.sh claude 를 실행해 기본 슬롯을 만드세요)' ;;
         state_auth) printf '%s' $'인증됨' ;;
@@ -1250,8 +1259,13 @@ login_claude_dispatch() {
             show_help
             ;;
         *)
-            local slot
+            local slot dir
             slot="$(resolve_claude_slot_name "$1")" || return $?
+            dir="${AUTH_DIR_HOST}/${slot}"
+            if [[ ${#slot} -gt 32 && ! -d "$dir" && ! -L "$dir" ]]; then
+                say_err err_slot_too_long
+                return 2
+            fi
             login_claude_slot "$slot"
             ;;
     esac

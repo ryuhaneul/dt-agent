@@ -439,6 +439,31 @@ async def test_manager_prepares_before_cli_then_shares_and_registers_after_succe
     assert manager.status(OWNER)["running"] is False
 
 
+@pytest.mark.parametrize(
+    ("name", "new_slot", "rejected"),
+    [
+        pytest.param("a" * 25, True, False, id="new-32"),
+        pytest.param("a" * 26, True, True, id="new-33"),
+        pytest.param("claude-production-operations-team-east-01", False, False, id="existing-41"),
+    ],
+)
+async def test_manager_start_slot_name_length(paths, manager_factory, name, new_slot, rejected):
+    manager, record = manager_factory()
+    directory = paths.ductor_home / ".cli-auth" / resolve_slot_name(name)
+    if not new_slot:
+        directory.mkdir()
+    if rejected:
+        with pytest.raises(CliLoginError, match=r"^invalid_slot$") as exc:
+            manager.start("claude", OWNER, slot=name, new_slot=new_slot)
+        assert exc.value.status == 400
+        assert not directory.exists()
+        assert not record.exists()
+        return
+    job = manager.start("claude", OWNER, slot=name, new_slot=new_slot)
+    assert (await settled(manager, job))["state"] == "succeeded"
+    assert directory.is_dir()
+
+
 @pytest.mark.parametrize("action", ["cancel", "timeout", "close", "credential_failure"])
 async def test_manager_failure_cleanup_and_config_unchanged(paths, manager_factory, action):
     manager, record = manager_factory(
