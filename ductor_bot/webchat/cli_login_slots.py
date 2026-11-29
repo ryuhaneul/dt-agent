@@ -137,11 +137,7 @@ class ClaudeLoginSlots:
         candidate = os.path.normpath(os.path.join(root, slot))  # noqa: PTH118 -- explicit CodeQL path normalization
         if not candidate.startswith(root + os.sep):
             raise ValueError("invalid_slot")
-        if (
-            new_slot
-            and len(slot) > _MAX_NEW_CLAUDE_SLOT_NAME_LENGTH
-            and not os.path.lexists(candidate)
-        ):
+        if new_slot and len(slot) > _MAX_NEW_CLAUDE_SLOT_NAME_LENGTH:
             raise ValueError("invalid_slot")
         if slot_kind(Path(candidate)) != "oauth":
             raise ValueError("api_key_slot")
