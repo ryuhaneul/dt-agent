@@ -57,6 +57,18 @@ class SlotInfo:
     config_dir: Path
 
 
+@dataclass(frozen=True, slots=True)
+class CooldownReason:
+    limit_type: str | None = None
+    estimated: bool = False
+
+
+@dataclass(slots=True)
+class SlotCooldownReasons:
+    slot: CooldownReason | None = None
+    models: dict[str, CooldownReason] = field(default_factory=dict)
+
+
 @dataclass(slots=True)
 class SlotSnapshot:
     """Cooldown table plus last-used slot. Persisted as JSON."""
@@ -65,6 +77,8 @@ class SlotSnapshot:
     last_used: str | None = None
     auth_failures: dict[str, dict[str, int | None]] = field(default_factory=dict)
     auth_failure_details: dict[str, AuthFailureDetails] = field(default_factory=dict)
+    model_cooldowns: dict[str, dict[str, float]] = field(default_factory=dict)
+    cooldown_reasons: dict[str, SlotCooldownReasons] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -416,6 +430,54 @@ def pick_slot(
 # ---------------------------------------------------------------------------
 
 
+def _load_cooldowns(raw: object) -> dict[str, float]:
+    cooldowns: dict[str, float] = {}
+    if isinstance(raw, dict):
+        for key, value in raw.items():
+            if isinstance(key, str) and isinstance(value, (int, float)):
+                try:
+                    cooldown = float(value)
+                except OverflowError:
+                    continue
+                if math.isfinite(cooldown):
+                    cooldowns[key] = cooldown
+    return cooldowns
+
+
+def _load_cooldown_reason(raw: object) -> CooldownReason | None:
+    if not isinstance(raw, dict) or "limit_type" not in raw:
+        return None
+    limit_type = raw["limit_type"]
+    estimated = raw.get("estimated")
+    if (limit_type is None or (isinstance(limit_type, str) and limit_type.isprintable())) and type(
+        estimated
+    ) is bool:
+        return CooldownReason(limit_type, estimated)
+    return None
+
+
+def _load_cooldown_reasons(
+    raw: object, cooldowns: dict[str, float], model_cooldowns: dict[str, dict[str, float]]
+) -> dict[str, SlotCooldownReasons]:
+    reasons: dict[str, SlotCooldownReasons] = {}
+    if not isinstance(raw, dict):
+        return reasons
+    for slot, entry in raw.items():
+        if not isinstance(slot, str) or not isinstance(entry, dict):
+            continue
+        slot_reason = _load_cooldown_reason(entry.get("slot")) if slot in cooldowns else None
+        models = entry.get("models")
+        model_reasons = {
+            model: reason
+            for model, value in (models.items() if isinstance(models, dict) else [])
+            if model in model_cooldowns.get(slot, {})
+            and (reason := _load_cooldown_reason(value)) is not None
+        }
+        if slot_reason is not None or model_reasons:
+            reasons[slot] = SlotCooldownReasons(slot_reason, model_reasons)
+    return reasons
+
+
 def _load_auth_failure_details(raw: object) -> AuthFailureDetails | None:
     """Ignore malformed metadata; missing kinds retain legacy login quarantine."""
     if isinstance(raw, dict) and raw.get("kind") == "login_expired":
@@ -486,17 +548,20 @@ class SlotRegistry:
     def load(self, *, strict: bool = False) -> SlotSnapshot:
         """Load cooldown state, optionally raising on file I/O errors."""
         raw = self._read_state(strict=strict)
-        cooldowns_raw = raw.get("cooldowns", {})
-        cooldowns: dict[str, float] = {}
-        if isinstance(cooldowns_raw, dict):
-            for key, value in cooldowns_raw.items():
-                if isinstance(key, str) and isinstance(value, (int, float)):
-                    try:
-                        cooldown = float(value)
-                    except OverflowError:
-                        continue
-                    if math.isfinite(cooldown):
-                        cooldowns[key] = cooldown
+        cooldowns = _load_cooldowns(raw.get("cooldowns"))
+        models_raw = raw.get("model_cooldowns")
+        model_cooldowns = {
+            slot: entries
+            for slot, value in (models_raw.items() if isinstance(models_raw, dict) else [])
+            if isinstance(slot, str)
+            and (
+                entries := {
+                    model: until
+                    for model, until in _load_cooldowns(value).items()
+                    if model.isprintable()
+                }
+            )
+        }
         last_used = raw.get("last_used")
         if not isinstance(last_used, str):
             last_used = None
@@ -522,6 +587,10 @@ class SlotRegistry:
             last_used=last_used,
             auth_failures=auth_failures,
             auth_failure_details=details,
+            model_cooldowns=model_cooldowns,
+            cooldown_reasons=_load_cooldown_reasons(
+                raw.get("cooldown_reasons"), cooldowns, model_cooldowns
+            ),
         )
 
     def update(self, fn: Callable[[SlotSnapshot], None], *, strict: bool = False) -> None:
@@ -541,6 +610,27 @@ class SlotRegistry:
                     payload["auth_failure_details"] = details
             if snapshot.last_used is not None:
                 payload["last_used"] = snapshot.last_used
+            model_cooldowns = {
+                slot: models for slot, models in snapshot.model_cooldowns.items() if models
+            }
+            if model_cooldowns:
+                payload["model_cooldowns"] = model_cooldowns
+            reasons: dict[str, dict[str, object]] = {}
+            for slot, reason in snapshot.cooldown_reasons.items():
+                entry: dict[str, object] = {}
+                if reason.slot is not None and slot in snapshot.cooldowns:
+                    entry["slot"] = asdict(reason.slot)
+                models = {
+                    model: asdict(detail)
+                    for model, detail in reason.models.items()
+                    if model in model_cooldowns.get(slot, {})
+                }
+                if models:
+                    entry["models"] = models
+                if entry:
+                    reasons[slot] = entry
+            if reasons:
+                payload["cooldown_reasons"] = reasons
             atomic_json_save(self._state_path, payload)
 
     def save(self, snapshot: SlotSnapshot) -> None:
@@ -553,6 +643,13 @@ class SlotRegistry:
                 slot: dict(mtimes) for slot, mtimes in snapshot.auth_failures.items()
             }
             current.auth_failure_details = dict(snapshot.auth_failure_details)
+            current.model_cooldowns = {
+                slot: dict(models) for slot, models in snapshot.model_cooldowns.items()
+            }
+            current.cooldown_reasons = {
+                slot: SlotCooldownReasons(reason.slot, dict(reason.models))
+                for slot, reason in snapshot.cooldown_reasons.items()
+            }
 
         self.update(replace)
 

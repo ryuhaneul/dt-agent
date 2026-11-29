@@ -442,7 +442,8 @@ async def test_slot_blocks_with_saved_partial_missing_and_api_key_usage(page):
     response = await selector.account_selector_start(home, config)
 
     assert _slot_lines(response.text) == [
-        f"1. claude-a  Authenticated · {t('accounts.cooldown', hours=1, minutes=2, time='09:02')}",
+        f"1. claude-a  Authenticated · {t('accounts.cooldown', hours=1, minutes=2, time='09:02')}"
+        f" · {t('accounts.limit_unknown')}",
         "```",
         " 5h ██░░░░░░░░  24%  09:00",
         " 7d ██████░░░░  62%  01/16 08:00",
@@ -855,3 +856,126 @@ async def test_slot_auth_confirmation_rechecks_identity_under_lock(page, monkeyp
     assert preserved.is_dir()
     assert folder.is_dir()
     assert not (folder / "api-key-helper.detached").exists()
+
+
+@pytest.mark.parametrize("language", ["de", "en", "es", "fr", "id", "ko", "nl", "pt", "ru"])
+async def test_accounts_show_scoped_cooldowns_and_clear_model_only_slot(page, language):
+    from ductor_bot.cli.claude_accounts import CooldownReason, SlotCooldownReasons
+
+    selector, home, config = page
+    init(language)
+    _prepare_slot(home, "claude-b", "oauth")
+    _save_usage(home, "claude-b", {"five_hour": {"utilization": 0.24, "resetsAt": int(NOW + 3600)}})
+    first, second = NOW + 3720, NOW + 86400
+    registry = SlotRegistry(state_file_path(home))
+    snapshot = SlotSnapshot(
+        cooldowns={"claude-a": first},
+        model_cooldowns={"claude-b": {"": second, "model-a": second}},
+        cooldown_reasons={
+            "claude-a": SlotCooldownReasons(slot=CooldownReason("five_hour", True)),
+            "claude-b": SlotCooldownReasons(
+                models={"": CooldownReason(None, True), "model-a": CooldownReason("model_limit")}
+            ),
+        },
+    )
+    registry.save(snapshot)
+
+    response = await selector.account_selector_start(home, config)
+    lines = _slot_lines(response.text)
+    tz = ZoneInfo(config.user_timezone)
+    auth = t("accounts.authenticated")
+    full_time = datetime.fromtimestamp(first, tz).strftime("%H:%M")
+    model_time = datetime.fromtimestamp(second, tz).strftime("%m-%d %H:%M")
+    full_label = t(
+        "accounts.cooldown", hours=1, minutes=2, time=t("accounts.time_about", time=full_time)
+    )
+    assert lines[0] == f"1. claude-a  {auth} · {full_label} · {t('accounts.limit_five_hour')}"
+    model_row = lines.index(f"2. claude-b  {auth} · {t('accounts.slot_no_cooldown')}")
+    assert lines[model_row + 1 : model_row + 4] == [
+        "    " + t(
+            "accounts.model_cooldown",
+            model=t("accounts.default_model"),
+            limit=t("accounts.limit_unknown"),
+            time=t("accounts.time_about", time=model_time),
+        ),
+        "    " + t(
+            "accounts.model_cooldown",
+            model="`model-a`",
+            limit=t("accounts.limit_model"),
+            time=model_time,
+        ),
+        "```",
+    ]
+    unauth = t("accounts.unauthenticated")
+    assert f"3. claude-c  {unauth} · {t('accounts.no_cooldown')}" in lines
+    clear_buttons = [
+        button for row in response.buttons.rows for button in row
+        if button.callback_data.startswith("acs:c:")
+    ]
+    assert [button.callback_data for button in clear_buttons] == ["acs:c:claude-a", "acs:c:claude-b"]
+    assert clear_buttons[1].text == t("accounts.btn_clear", name="claude-b")
+    updated = await selector.handle_account_callback(home, config, clear_buttons[1].callback_data)
+    assert "acs:c:claude-b" not in _data(updated)
+    assert registry.load() == SlotSnapshot(
+        cooldowns=snapshot.cooldowns, cooldown_reasons={"claude-a": snapshot.cooldown_reasons["claude-a"]}
+    )
+
+    if language != "en":
+        return
+
+    slots = ["claude-a", "claude-b", "claude-c", "claude-d"]
+    (home / "config" / "config.json").write_text(json.dumps({"claude_accounts": slots}))
+    names = ["model-" + "a" * 30 + f"-{i:02d}" for i in range(13)]
+    for slot in slots[2:]:
+        _prepare_slot(home, slot, "oauth")
+    snapshot = SlotSnapshot(
+        model_cooldowns={slot: dict.fromkeys(names, second) for slot in slots}
+    )
+    registry.save(snapshot)
+
+    def model_lines(response):
+        return [line for line in response.text.splitlines() if line.startswith("    ")]
+
+    def line_for(model):
+        return "    " + t(
+            "accounts.model_cooldown",
+            model=f"`{model}`",
+            limit=t("accounts.limit_unknown"),
+            time=model_time,
+        )
+
+    refreshed = await selector.handle_account_callback(home, config, "acs:r")
+    assert len(refreshed.text) <= 4096
+    short_lines = [line_for(model) for model in names[:3]]
+    summary = "    " + t("accounts.model_cooldown_more", n=10)
+    assert model_lines(refreshed) == (short_lines + [summary]) * 4
+
+    snapshot.model_cooldowns[slots[0]] = dict.fromkeys(names[:4], second)
+    registry.save(snapshot)
+    refreshed = await selector.handle_account_callback(home, config, "acs:r")
+    assert model_lines(refreshed) == [
+        *short_lines, line_for(names[3]), *((short_lines + [summary]) * 3)
+    ]
+
+    from html import escape
+
+    from ductor_bot.messenger.telegram.callbacks import edit_selector_response
+    from ductor_bot.messenger.telegram.sender import send_rich
+
+    raw_model = "model-*preview* _test_ [x](y) < & " + chr(96)
+    registry.save(SlotSnapshot(model_cooldowns={"claude-b": {raw_model: second}}))
+    response = await selector.account_selector_start(home, config)
+    bot = SimpleNamespace(
+        send_message=AsyncMock(return_value=SimpleNamespace(message_id=1)),
+        edit_message_text=AsyncMock(),
+    )
+    assert await send_rich(bot, 1, response.text)
+    assert await edit_selector_response(bot, 1, 1, response)
+    expected_model = escape(raw_model.replace(chr(96), "'"))
+    expected_line = escape(line_for("MODEL_PLACEHOLDER")).replace(
+        "`MODEL_PLACEHOLDER`", f"<code>{expected_model}</code>"
+    )
+    for call in (bot.send_message.await_args, bot.edit_message_text.await_args):
+        html = call.kwargs["text"]
+        assert expected_line in html
+        assert "<pre>" in html and "</pre>" in html

@@ -22,6 +22,8 @@ from ductor_bot.cli.claude_accounts import (
     DEFAULT_SLOT,
     DETACHED_API_KEY_HELPER,
     AuthFailureDetails,
+    CooldownReason,
+    SlotCooldownReasons,
     SlotRegistry,
     SlotSnapshot,
     claude_slot_env,
@@ -43,6 +45,15 @@ from ductor_bot.infra.json_store import atomic_json_save
 logger = logging.getLogger(__name__)
 
 
+class ModelCooldownOverview(TypedDict):
+    """Active cooldown for one requested model."""
+
+    model: str
+    until: float
+    limit_type: str | None
+    estimated: bool
+
+
 class SlotOverview(TypedDict):
     """One configured slot, in priority order."""
 
@@ -50,6 +61,9 @@ class SlotOverview(TypedDict):
     authenticated: bool
     auth_expired: bool
     cooldown_until: float | None
+    cooldown_limit_type: str | None
+    cooldown_estimated: bool
+    model_cooldowns: list[ModelCooldownOverview]
 
 
 class Overview(TypedDict):
@@ -409,6 +423,8 @@ def _mark_slot_signed_out(home: Path, slot: str) -> None:
 
     def mark(snapshot: SlotSnapshot) -> None:
         snapshot.cooldowns.pop(slot, None)
+        snapshot.model_cooldowns.pop(slot, None)
+        snapshot.cooldown_reasons.pop(slot, None)
         snapshot.auth_failures[slot] = fingerprint
         snapshot.auth_failure_details[slot] = AuthFailureDetails()
 
@@ -419,6 +435,8 @@ def _mark_slot_signed_out(home: Path, slot: str) -> None:
 def _clear_slot_state(home: Path, slot: str) -> None:
     def clear(snapshot: SlotSnapshot) -> None:
         snapshot.cooldowns.pop(slot, None)
+        snapshot.model_cooldowns.pop(slot, None)
+        snapshot.cooldown_reasons.pop(slot, None)
         snapshot.auth_failures.pop(slot, None)
         snapshot.auth_failure_details.pop(slot, None)
         if snapshot.last_used == slot:
@@ -536,10 +554,17 @@ def clear_cooldown(home: Path, slot: str | None) -> None:
         def clear(snapshot: SlotSnapshot) -> None:
             nonlocal cleared
             if slot is None:
-                cleared = bool(snapshot.cooldowns)
+                cleared = bool(
+                    snapshot.cooldowns or snapshot.model_cooldowns or snapshot.cooldown_reasons
+                )
                 snapshot.cooldowns.clear()
+                snapshot.model_cooldowns.clear()
+                snapshot.cooldown_reasons.clear()
             else:
-                cleared = snapshot.cooldowns.pop(slot, None) is not None
+                cooldown = snapshot.cooldowns.pop(slot, None)
+                models = snapshot.model_cooldowns.pop(slot, None)
+                reasons = snapshot.cooldown_reasons.pop(slot, None)
+                cleared = cooldown is not None or models is not None or reasons is not None
 
         SlotRegistry(state_file_path(home)).update(clear)
 
@@ -559,15 +584,35 @@ def overview(home: Path, config: AgentConfig) -> Overview:
     snapshot = SlotRegistry(state_file_path(home)).load()
     now = time.time()
     slots: list[SlotOverview] = []
+    unknown = CooldownReason()
     for name in config.claude_accounts:
         reset = snapshot.cooldowns.get(name)
+        if reset is not None and reset <= now:
+            reset = None
+        reasons = snapshot.cooldown_reasons.get(name, SlotCooldownReasons())
+        reason = reasons.slot if reset is not None and reasons.slot is not None else unknown
+        model_cooldowns: list[ModelCooldownOverview] = []
+        for model, until in sorted(snapshot.model_cooldowns.get(name, {}).items()):
+            if until > now:
+                model_reason = reasons.models.get(model, unknown)
+                model_cooldowns.append(
+                    {
+                        "model": model,
+                        "until": until,
+                        "limit_type": model_reason.limit_type,
+                        "estimated": model_reason.estimated,
+                    }
+                )
         slots.append(
             {
                 "name": name,
                 "authenticated": name not in snapshot.auth_failures
                 and slot_is_authenticated(host_slot_config_dir(home, name)),
                 "auth_expired": name in snapshot.auth_failures,
-                "cooldown_until": reset if reset is not None and reset > now else None,
+                "cooldown_until": reset,
+                "cooldown_limit_type": reason.limit_type,
+                "cooldown_estimated": reason.estimated,
+                "model_cooldowns": model_cooldowns,
             }
         )
     return {"slots": slots}

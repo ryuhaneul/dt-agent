@@ -206,6 +206,7 @@ async def _run_claude_with_rotation(  # noqa: C901 -- preserve real payloads for
     accounts: list[str],
 ) -> TaskResult:
     """Execute the Claude one-shot path through the shared rotation driver."""
+    from ductor_bot.cli.claude_usage import extract_usage_events
     from ductor_bot.cli.slot_rotation import (
         AttemptOutcome,
         build_auth_fallback_prefix,
@@ -287,6 +288,7 @@ async def _run_claude_with_rotation(  # noqa: C901 -- preserve real payloads for
             is_error=is_error,
             stderr=stderr_text,
             result_text=execution.result_text,
+            rate_limit_events=extract_usage_events(execution.stdout),
         )
         return outcome, execution
 
@@ -295,6 +297,7 @@ async def _run_claude_with_rotation(  # noqa: C901 -- preserve real payloads for
         registry=registry,
         default_tz=default_tz,
         attempt=_attempt,
+        model=exec_config.model,
     )
 
     execution = rotation.payload

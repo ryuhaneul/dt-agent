@@ -244,3 +244,72 @@ async def test_oneshot_auth_expiry_rotates_and_retries_exhausted_top(
         assert recovered.result_text == "ok"
         registry = SlotRegistry(home / ".cli-auth" / "_claude-slots.json")
         assert "claude-a" not in registry.load().auth_failures
+
+
+@pytest.mark.parametrize("driver", ["streaming", "non-streaming", "one-shot"])
+@pytest.mark.parametrize(("probe", "event"), [
+    (False, None), (True, None), (False, "valid"), (True, "valid"), (False, "nonprintable"),
+])
+async def test_rate_limit_event_reaches_all_cooldown_paths(
+    tmp_path, monkeypatch, driver, probe, event
+):
+    from dataclasses import replace
+    from pathlib import Path
+
+    from ductor_bot.cli.claude_accounts import CooldownReason, SlotCooldownReasons, state_file_path
+    from ductor_bot.cli.base import CLIConfig
+    from ductor_bot.cli.claude_provider import ClaudeCodeCLI
+    from ductor_bot.cli.stream_events import ResultEvent
+    from tests.cli.test_claude_provider import _MODEL_LIMIT_EVENT, _collect_stream
+
+    home, control, calls = _install_slot_cli(tmp_path, monkeypatch)
+    slot = "claude-a"
+    model = "model-a"
+    settings = {"limited": [slot], "error": "Usage limit"}
+    if event == "valid":
+        settings["rate_limit_event"] = _MODEL_LIMIT_EVENT
+    elif event == "nonprintable":
+        settings["rate_limit_event"] = {
+            **_MODEL_LIMIT_EVENT,
+            "rate_limit_info": {
+                **_MODEL_LIMIT_EVENT["rate_limit_info"],
+                "rateLimitType": chr(0xD800),
+            },
+        }
+    control.write_text(json.dumps(settings))
+    registry = SlotRegistry(state_file_path(home))
+    accounts = [slot, "claude-b"] if event == "nonprintable" else [slot]
+    if probe:
+        registry.save(SlotSnapshot(auth_failures={slot: registry.credential_mtimes(slot)}))
+
+    if driver == "one-shot":
+        config = AgentConfig(ductor_home=str(home), provider="claude", claude_accounts=accounts)
+        exec_config = replace(resolve_cli_config(config, None), model=model)
+        result = await run_oneshot_task(
+            exec_config, "hello", TaskRunOptions(cwd=tmp_path, timeout_seconds=5, timeout_label="test")
+        )
+        text = result.result_text
+    else:
+        cli = ClaudeCodeCLI(CLIConfig(
+            model=model, ductor_home=home, working_dir=home, claude_accounts=accounts,
+        ))
+        if driver == "streaming":
+            events = await _collect_stream(cli)
+            text = next(event.result for event in events if isinstance(event, ResultEvent))
+        else:
+            text = (await cli.send("hello")).result
+
+    assert [Path(call["auth"]).name for call in _read_slot_calls(calls)] == accounts
+    if event == "nonprintable":
+        assert text.endswith("ok")
+    snapshot = registry.load()
+    if event == "valid":
+        assert slot not in snapshot.cooldowns
+        assert snapshot.model_cooldowns[slot][model] > time.time()
+        assert snapshot.cooldown_reasons[slot] == SlotCooldownReasons(
+            models={model: CooldownReason("seven_day_overage_included", True)}
+        )
+    else:
+        assert snapshot.cooldowns[slot] > time.time()
+        assert snapshot.model_cooldowns == {}
+        assert snapshot.cooldown_reasons[slot] == SlotCooldownReasons(slot=CooldownReason(None, True))

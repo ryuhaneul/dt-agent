@@ -79,6 +79,35 @@ def test_i18n_keys_and_placeholders_exist(markup):
             if mapping:
                 assert mapping.split(":", 1)[1] in STRINGS
 
+    cooldown_keys = {
+        "scope_slot": set(),
+        "default_model": set(),
+        "limit_five_hour": set(),
+        "limit_seven_day": set(),
+        "limit_model": set(),
+        "limit_unknown": set(),
+        "resume_about": {"time"},
+        "model_resting": {"model"},
+        "models_resting": {"n"},
+    }
+    for locale in LANGUAGES:
+        slots = _load_toml(STATIC.parents[2] / f"i18n/{locale}/web.toml")
+        for key, placeholders in cooldown_keys.items():
+            text = slots[f"slots.{key}"]
+            assert text.strip(), (locale, key)
+            assert set(re.findall(r"\{(\w+)\}", text)) == placeholders, (locale, key)
+
+    css = (STATIC / "css/app.css").read_text()
+    assert ".slot-model-label,.slot-cooldowns{color:var(--warn)}" in css
+    assert ".slot-cooldowns{margin-top:6px;padding:0;list-style:none;font-size:.74rem;line-height:1.5}" in css
+    assert ".slot-cooldowns li+li{margin-top:3px}" in css
+    assert ".slot-chip:has(.slot-model-label) .slot-name{flex-shrink:10000}" in css
+    assert ".slot-chip .slot-model-label{flex:0 1 auto;white-space:nowrap}" in css
+    assert ".slot-cooldowns li{overflow-wrap:anywhere}" in css
+    for locale in LANGUAGES:
+        chat = _load_toml(STATIC.parents[2] / f"i18n/{locale}/chat.toml")
+        assert set(re.findall(r"\{(\w+)\}", chat["accounts.model_cooldown_more"])) == {"n"}
+
 
 def test_header_rename_language_and_menu_contract(markup):
     elements = {attrs.get("id"): attrs for _, attrs in markup.tags if attrs.get("id")}

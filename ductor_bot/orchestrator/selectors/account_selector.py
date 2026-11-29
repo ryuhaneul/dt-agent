@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from threading import Lock
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from ductor_bot.cli import claude_slots
 from ductor_bot.cli.claude_accounts import (
@@ -235,6 +236,56 @@ def _slot_change_buttons(
     return buttons
 
 
+def _limit_name(limit_type: str | None) -> str:
+    if limit_type == "five_hour":
+        return t("accounts.limit_five_hour")
+    if limit_type == "seven_day":
+        return t("accounts.limit_seven_day")
+    return t("accounts.limit_unknown" if limit_type is None else "accounts.limit_model")
+
+
+def _reset_text(until: float, timezone: ZoneInfo, fmt: str, *, estimated: bool) -> str:
+    label = datetime.fromtimestamp(until, timezone).strftime(fmt)
+    return t("accounts.time_about", time=label) if estimated else label
+
+
+def _cooldown_summary(slot: claude_slots.SlotOverview, now: float, timezone: ZoneInfo) -> str:
+    reset = slot["cooldown_until"]
+    if reset is None or reset <= now:
+        return t("accounts.slot_no_cooldown" if slot["model_cooldowns"] else "accounts.no_cooldown")
+    hours, minutes = divmod(math.ceil((reset - now) / 60), 60)
+    label = t(
+        "accounts.cooldown",
+        hours=hours,
+        minutes=minutes,
+        time=_reset_text(reset, timezone, "%H:%M", estimated=slot["cooldown_estimated"]),
+    )
+    return f"{label} · {_limit_name(slot['cooldown_limit_type'])}"
+
+
+def _model_cooldown_lines(
+    models: list[claude_slots.ModelCooldownOverview], timezone: ZoneInfo
+) -> list[str]:
+    shown = models[:3] if len(models) > 4 else models
+    lines = [
+        "    "
+        + t(
+            "accounts.model_cooldown",
+            model=(
+                "`" + model["model"].replace("`", "'") + "`"
+                if model["model"]
+                else t("accounts.default_model")
+            ),
+            limit=_limit_name(model["limit_type"]),
+            time=_reset_text(model["until"], timezone, "%m-%d %H:%M", estimated=model["estimated"]),
+        )
+        for model in shown
+    ]
+    if len(shown) < len(models):
+        lines.append("    " + t("accounts.model_cooldown_more", n=len(models) - len(shown)))
+    return lines
+
+
 # API key slots skip the OAuth usage line, which adds one branch.
 def _build_page(  # noqa: C901
     home: Path, config: AgentConfig, note: str = ""
@@ -270,18 +321,12 @@ def _build_page(  # noqa: C901
             else "accounts.unauthenticated"
         )
         reset = slot["cooldown_until"]
-        cooldown = t("accounts.no_cooldown")
-        if reset is not None and reset > now:
-            hours, minutes = divmod(math.ceil((reset - now) / 60), 60)
-            cooldown = t(
-                "accounts.cooldown",
-                hours=hours,
-                minutes=minutes,
-                time=datetime.fromtimestamp(reset, timezone).strftime("%H:%M"),
-            )
+        models = slot["model_cooldowns"]
+        cooldown = _cooldown_summary(slot, now, timezone)
         priority = index < len(accounts)
         unused = "" if priority else " · " + t("accounts.unused")
         lines.append(f"{index + 1}. {name}  {auth} · {cooldown}{unused}")
+        lines.extend(_model_cooldown_lines(models, timezone))
         if kind == "oauth":
             try:
                 usage_lines = render_account_usage_lines(usage.get(name), config, now=now)
@@ -302,7 +347,7 @@ def _build_page(  # noqa: C901
             )
         if index < len(accounts) - 1:
             candidates.append(_slot_button(f"{name} ▼", "d", name))
-        if priority and reset is not None and reset > now:
+        if priority and ((reset is not None and reset > now) or models):
             candidates.append(_slot_button(t("accounts.btn_clear", name=name), "c", name))
         candidates.extend(_slot_change_buttons(home, name, kind, has_oauth_credentials))
         buttons = [button for button in candidates if button is not None]

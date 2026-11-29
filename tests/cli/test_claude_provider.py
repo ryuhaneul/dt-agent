@@ -1581,6 +1581,15 @@ def _install_slot_cli(tmp_path, monkeypatch):
         "control.get('error', 'Usage limit; resets at 18:30')) if error else "
         "control.get('result', 'ok')\n"
         "if error: print(text, file=sys.stderr)\n"
+        "if error and 'rate_limit_event' in control:\n"
+        "    event = control['rate_limit_event']\n"
+        "    result = {'type': 'result', 'is_error': error, 'result': text}\n"
+        "    if 'stream-json' in sys.argv:\n"
+        "        print(json.dumps(event))\n"
+        "        print(json.dumps(result))\n"
+        "    else:\n"
+        "        print(json.dumps([event, result]))\n"
+        "    sys.exit(1)\n"
         "print(json.dumps({'type': 'result', 'is_error': error, 'result': text}))\n"
         "sys.exit(1 if error else 0)\n"
     )
@@ -2669,3 +2678,95 @@ async def test_subscription_single_probe_updates_quarantine(tmp_path, monkeypatc
         assert details.failed_at == (1800000000 if failure == "subscription" else clock[0])
         assert details.retry_delay == 1800
     assert snapshot.auth_failure_details["claude-b"].failed_at == 1800000000
+
+
+_MODEL_LIMIT_EVENT = {
+    "type": "rate_limit_event",
+    "rate_limit_info": {
+        "status": "rejected",
+        "rateLimitType": "seven_day_overage_included",
+        "resetsAt": 4000000000,
+        "unifiedWindows": {
+            "five_hour": {"status": "allowed", "utilization": 0.2, "resetsAt": 3999500000},
+            "seven_day": {"status": "allowed", "utilization": 0.7, "resetsAt": 4000000000},
+        },
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("driver", "model", "key"),
+    [
+        ("streaming", None, ""),
+        ("streaming", "", ""),
+        ("non-streaming", None, ""),
+        ("non-streaming", "", ""),
+        ("one-shot", "", ""),
+        ("topic-title", "haiku", "haiku"),
+    ],
+)
+async def test_model_cooldown_uses_same_key_to_record_and_select(
+    tmp_path, monkeypatch, driver, model, key
+):
+    import time
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from ductor_bot.cli.claude_accounts import SlotRegistry, state_file_path
+    from ductor_bot.cli.param_resolver import resolve_cli_config
+    from ductor_bot.config import AgentConfig
+    from ductor_bot.infra.task_runner import TaskRunOptions, run_oneshot_task
+    from ductor_bot.messenger.telegram import topic_naming
+    from ductor_bot.messenger.telegram.topic import TopicNameCache
+    from ductor_bot.session.key import SessionKey
+
+    home, control, calls = _install_slot_cli(tmp_path, monkeypatch)
+    accounts = ["claude-a", "claude-b"]
+    config = AgentConfig(
+        ductor_home=str(home), provider="claude", model="opus", claude_accounts=accounts
+    )
+    exec_config = resolve_cli_config(config, None)
+    control.write_text(json.dumps({
+        "limited": ["claude-a"], "error": "Usage limit", "rate_limit_event": _MODEL_LIMIT_EVENT,
+    }))
+
+    async def run(requested):
+        if driver == "one-shot":
+            await run_oneshot_task(
+                replace(exec_config, model=requested), "hello",
+                TaskRunOptions(cwd=tmp_path, timeout_seconds=5, timeout_label="test"),
+            )
+        elif driver == "topic-title" and requested == "haiku":
+            monkeypatch.setattr(
+                topic_naming, "check_provider_auth", lambda _: SimpleNamespace(is_authenticated=True)
+            )
+            orch = SimpleNamespace(
+                paths=SimpleNamespace(ductor_home=home),
+                _agent_name="test",
+                _process_registry=None,
+                _sessions=SimpleNamespace(get_active=AsyncMock(return_value=None)),
+            )
+            namer = topic_naming.DMTopicNamer(config, None, orch, TopicNameCache())
+            await namer._generate(SessionKey("telegram", 1, 2), "Organize test files")
+        else:
+            cli = ClaudeCodeCLI(CLIConfig(
+                model=requested, ductor_home=home, working_dir=home, claude_accounts=accounts,
+            ))
+            if driver == "streaming":
+                await _collect_stream(cli)
+            else:
+                await cli.send("hello")
+
+    await run(model)
+    registry = SlotRegistry(state_file_path(home))
+    snapshot = registry.load()
+    assert snapshot.cooldowns == {}
+    assert set(snapshot.model_cooldowns["claude-a"]) == {key}
+    assert snapshot.model_cooldowns["claude-a"][key] > time.time()
+    assert [Path(call["auth"]).name for call in _read_slot_calls(calls)] == accounts
+
+    control.write_text(json.dumps({"limited": []}))
+    calls.write_text("")
+    await run(model)
+    await run("model-b")
+    assert [Path(call["auth"]).name for call in _read_slot_calls(calls)] == ["claude-b", "claude-a"]

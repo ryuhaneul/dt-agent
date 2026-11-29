@@ -41,6 +41,33 @@ function formatTime(seconds, withDay = false) {
   return date.toLocaleString(document.documentElement.lang, options);
 }
 
+function limitName(type) {
+  if (type == null) return t('slots.limit_unknown');
+  if (type === 'five_hour') return t('slots.limit_five_hour');
+  if (type === 'seven_day') return t('slots.limit_seven_day');
+  return t('slots.limit_model');
+}
+
+function modelName(model) {
+  return model || t('slots.default_model');
+}
+
+function cooldownList(slot) {
+  const rows = [];
+  function add(scope, until, type, estimated) {
+    const resume = t(estimated ? 'slots.resume_about' : 'slots.resume_at', { time: formatTime(until, true) });
+    const title = type == null ? '' : ` title="${esc(type)}"`;
+    rows.push(`<li${title}>${esc(`${scope} · ${limitName(type)} · ${resume}`)}</li>`);
+  }
+  if (slot.state === 'cooldown') {
+    add(t('slots.scope_slot'), slot.cooldown_until, slot.cooldown_limit_type, slot.cooldown_estimated);
+  }
+  for (const cooldown of slot.model_cooldowns ?? []) {
+    add(modelName(cooldown.model), cooldown.until, cooldown.limit_type, cooldown.estimated);
+  }
+  return rows.length ? `<ul class="slot-cooldowns">${rows.join('')}</ul>` : '';
+}
+
 function slotStatus(slot) {
   const keyLabel = slot.kind === 'api_key' ? t('slots.api_key') : '';
   if (slot.state === 'cooldown') {
@@ -106,9 +133,26 @@ function chip(slot, windows, status, next, primary, now) {
     usage = meter(windowHasReset(window, now) ? 0 : window.utilization, 'slot-mini', false);
   }
   const label = kind === 'ok' ? '' : status?.label ?? t('slots.no_data');
+  const models = slot.model_cooldowns ?? [];
+  let modelLabel = '';
+  let modelTitle = '';
+  if (kind === 'ok' && models.length) {
+    if (models.length === 1) {
+      const name = modelName(models[0].model);
+      const characters = [...name];
+      const shortened = characters.length > 12;
+      modelLabel = t('slots.model_resting', {
+        model: shortened ? characters.slice(0, 11).join('') + '…' : name,
+      });
+      if (shortened) modelTitle = ` title="${esc(t('slots.model_resting', { model: name }))}"`;
+    } else {
+      modelLabel = t('slots.models_resting', { n: models.length });
+    }
+  }
   return `<button class="slot-chip" type="button" data-slot-toggle="${esc(slot.name)}" data-provider="${slot.kind === 'codex' ? 'codex' : 'claude'}" data-status="${kind}" ${next ? 'data-next' : ''} ${primary ? 'data-primary' : ''} ${TOGGLE}>
     ${next ? `<span class="slot-pip" aria-hidden="true"></span><span class="sr-only">${esc(t('slots.next'))}</span>` : ''}
     <span class="slot-name">${esc(slot.name)}</span>${usage}${label ? `<span class="slot-label">${esc(label)}</span>` : ''}
+    ${modelLabel ? `<span class="slot-label slot-model-label"${modelTitle}>${esc(modelLabel)}</span>` : ''}
   </button>`;
 }
 
@@ -132,6 +176,7 @@ function slotRow(slot, windows, status, next, now, order) {
   return `<div class="slot-row" data-slot="${esc(slot.name)}" ${next ? 'data-next' : ''}>
     <div class="slot-row-top">${order ? `<div class="slot-row-info">${info}</div>${order}` : info}</div>
     ${rows ? `<div class="slot-windows">${rows}</div>` : ''}
+    ${cooldownList(slot)}
     ${captured ? `<div class="slot-time slot-captured">${esc(captured)}</div>` : ''}
   </div>`;
 }

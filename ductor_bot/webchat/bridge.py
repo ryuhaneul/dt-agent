@@ -151,6 +151,9 @@ def _claude_slot_rows(home: Path, accounts: list[str]) -> list[dict[str, object]
                 "kind": kind,
                 "state": state,
                 "cooldown_until": slot["cooldown_until"],
+                "cooldown_limit_type": slot["cooldown_limit_type"],
+                "cooldown_estimated": slot["cooldown_estimated"],
+                "model_cooldowns": slot["model_cooldowns"],
                 "usage": {
                     "captured_at": usage.captured_at,
                     "windows": {
@@ -168,7 +171,7 @@ def _claude_slot_rows(home: Path, accounts: list[str]) -> list[dict[str, object]
     return slots
 
 
-async def _claude_state(home: Path) -> dict[str, object] | None:
+async def _claude_state(home: Path, model: str) -> dict[str, object] | None:
     try:
         accounts = await asyncio.to_thread(claude_slots.read_accounts, home)
         slots = await asyncio.to_thread(_claude_slot_rows, home, accounts)
@@ -177,7 +180,7 @@ async def _claude_state(home: Path) -> dict[str, object] | None:
         # Rank only the slots shown, so the highlighted slot is one the user can see.
         visible = [str(row["name"]) for row in slots]
         registry = SlotRegistry(state_file_path(home))
-        hot = await hot_slots(registry, visible)
+        hot = await hot_slots(registry, visible, model=model)
         next_slot = hot[0] if hot else await fallback_slot(registry, visible)
     except Exception as exc:
         logger.warning("Webchat Claude state unavailable: %s", type(exc).__name__)
@@ -288,7 +291,9 @@ def create_bridge_app(  # noqa: C901
             {
                 "telegram": runtime.link.state(),
                 "outbox": {"pending": len(await runtime.outbox.pending(skip_unreadable=True))},
-                "claude": await _claude_state(bot._orch.paths.ductor_home),
+                "claude": await _claude_state(
+                    bot._orch.paths.ductor_home, bot._orch.config.model or ""
+                ),
                 "codex": _codex_state(),
             }
         )

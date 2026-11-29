@@ -838,6 +838,85 @@ async function check(browser, width, height, theme) {
       await widget.waitFor({ state: 'hidden' });
       assert.equal(await page.locator('#telegramBadge').isVisible(), true);
     }
+    if (theme === 'light' && [1280, 768, 375].includes(width)) {
+      const fiveHour = { cooldown_until: cooldown, cooldown_limit_type: 'five_hour', cooldown_estimated: false };
+      const weekly = { cooldown_until: futureCooldown, cooldown_limit_type: 'seven_day', cooldown_estimated: false };
+      const unknown = { cooldown_until: cooldown, cooldown_limit_type: null, cooldown_estimated: true };
+      const model = { model: 'model-a', until: futureCooldown, limit_type: 'seven_day_overage_included', estimated: false };
+      const defaultModel = { model: '', until: cooldown, limit_type: null, estimated: true };
+      const secondModel = { ...model, model: 'model-b' };
+      const rows = [
+        ['model', null, [model], fiveHour, []],
+        ['weekly', null, [], weekly, []],
+        ['unknown', null, [], unknown, []],
+        ['multi', fiveHour, [defaultModel, model], null, [model, secondModel]],
+      ];
+      const sampleUsage = usage(0.32, cooldown, 0.41, futureCooldown);
+      const time = (seconds, dated) => new Intl.DateTimeFormat('ko', {
+        timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+        ...(dated ? { month: 'numeric', day: 'numeric' } : {}),
+      }).format(new Date(seconds * 1000));
+      const resume = (estimated, seconds) => strings[estimated ? 'slots.resume_about' : 'slots.resume_at']
+        .replace('{time}', time(seconds, seconds === futureCooldown));
+      const detail = (scope, kind, type, estimated, seconds) => ({
+        text: [scope, strings[`slots.limit_${kind}`], resume(estimated, seconds)].join(' · '),
+        title: type,
+      });
+      const full = {
+        model: detail(strings['slots.scope_slot'], 'five_hour', 'five_hour', false, cooldown),
+        weekly: detail(strings['slots.scope_slot'], 'seven_day', 'seven_day', false, futureCooldown),
+        unknown: detail(strings['slots.scope_slot'], 'unknown', null, true, cooldown),
+      };
+      const modelDetail = detail('model-a', 'model', model.limit_type, false, futureCooldown);
+      const expected = {
+        model: [[modelDetail], [full.model]],
+        weekly: [[], [full.weekly]],
+        unknown: [[], [full.unknown]],
+        multi: [
+          [full.model, detail(strings['slots.default_model'], 'unknown', null, true, cooldown), modelDetail],
+          [modelDetail, { ...modelDetail, text: modelDetail.text.replace('model-a', 'model-b') }],
+        ],
+      };
+      for (const [scenario, firstFull, firstModels, secondFull, secondModels] of rows) {
+        state = { next: 'claude-a', slots: [
+          { ...slot('claude-a', 'oauth', firstFull ? 'cooldown' : 'ok', null, sampleUsage),
+            ...firstFull, model_cooldowns: firstModels },
+          { ...slot('claude-b', 'oauth', secondFull ? 'cooldown' : 'ok', null, sampleUsage),
+            ...secondFull, model_cooldowns: secondModels },
+        ] };
+        await page.goto(origin);
+        await chip.waitFor();
+        await (width <= 1180 ? more : chip).click();
+        await popover.waitFor();
+
+        for (const [index, account] of state.slots.entries()) {
+          const row = list.locator(`[data-slot="${account.name}"]`);
+          const items = row.locator('.slot-cooldowns li');
+          assert.deepEqual(await items.evaluateAll(elements => elements.map(item => ({
+            text: item.textContent, title: item.getAttribute('title'),
+          }))), expected[scenario][index], `${width}px ${scenario}, slot ${index + 1}`);
+          if (expected[scenario][index].length) {
+            assert.equal(await row.locator('.slot-windows + ul.slot-cooldowns + .slot-captured').count(), 1);
+          }
+
+          const accountChip = widget.locator(`[data-slot-toggle="${account.name}"]`);
+          const modelLabel = accountChip.locator('.slot-model-label');
+          if (account.cooldown_until !== null) {
+            assert.equal(await accountChip.getAttribute('data-status'), 'cooldown');
+            assert.equal(await modelLabel.count(), 0);
+            assert.equal(await accountChip.locator('.slot-label').textContent(), resume(false, account.cooldown_until));
+          } else if (account.model_cooldowns.length) {
+            assert.equal(await accountChip.getAttribute('data-status'), 'ok');
+            const label = scenario === 'model'
+              ? strings['slots.model_resting'].replace('{model}', 'model-a')
+              : strings['slots.models_resting'].replace('{n}', '2');
+            assert.equal(await modelLabel.textContent(), label);
+          }
+        }
+        await shot(`cooldown-${scenario}`);
+      }
+      console.log(`Claude cooldown details at ${width}px: model, weekly, unknown, multi passed.`);
+    }
     assert.deepEqual(errors, []);
   } finally {
     await context.close();
@@ -1402,6 +1481,186 @@ async function checkUsageSlotOrder(browser, width, lifecycle) {
   }
 }
 
+async function checkLongCooldownModels(browser) {
+  const page = await browser.newPage({ viewport: { width: 375, height: 844 } });
+  try {
+    let locale = 'en', model = 'model-' + 'a'.repeat(20), name = 'demo';
+    await page.routeWebSocket('**/api/ws', () => {});
+    await page.route('**/api/**', route => {
+      const endpoint = new URL(route.request().url()).pathname;
+      const reply = json => route.fulfill({ json });
+      if (endpoint === '/api/i18n') return reply({ lang: locale, strings: config.locales[locale] });
+      if (endpoint === '/api/auth/state') return reply({ authenticated: true, csrf: 'fixture-csrf', bridge_up: true });
+      if (endpoint === '/api/masterkey/status') return reply({ state: 'unconfigured' });
+      if (endpoint === '/api/state') {
+        const slots = initialState().slots.slice(0, 4);
+        slots[0].name = name;
+        slots[0].model_cooldowns = [{ model, until: futureCooldown, limit_type: 'model_limit' }];
+        return reply({
+          telegram: { state: 'up' }, bot: { up: true }, outbox: { pending: 3 },
+          web_sessions: 1, version: '9.8.7', claude: { next: name, slots },
+        });
+      }
+      return reply({ topics: [], commands: [], items: [], keys: [], files: [] });
+    });
+    const chip = page.locator('[data-slot-toggle][data-primary]');
+    const label = chip.locator('.slot-model-label');
+    const load = async () => {
+      await page.goto(origin);
+      await label.waitFor();
+      await page.evaluate(() => document.fonts.ready);
+    };
+    const measure = () => chip.evaluate(button => {
+      const label = button.querySelector('.slot-model-label');
+      const name = button.querySelector('.slot-name');
+      const bounds = button.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(label);
+      const ink = text.getBoundingClientRect();
+      const overlap = other => other !== button && [...text.getClientRects()].some(rect => {
+        const box = other.getBoundingClientRect();
+        return rect.left < box.right && rect.right > box.left && rect.top < box.bottom && rect.bottom > box.top;
+      });
+      return {
+        labelClipped: label.scrollWidth > label.clientWidth,
+        nameClipped: name.scrollWidth > name.clientWidth,
+        outside: ink.left < bounds.left || ink.right > bounds.right,
+        overlap: [...document.querySelectorAll('.bar button')].some(overlap),
+      };
+    });
+    for (locale of Object.keys(config.locales)) {
+      await load();
+      assert.deepEqual(await measure(), { labelClipped: false, nameClipped: false, outside: false, overlap: false }, locale);
+      const labelFor = name => config.locales[locale]['slots.model_resting'].replace('{model}', name);
+      assert.equal(await label.textContent(), labelFor(model.slice(0, 11) + '…'), locale);
+      assert.equal(await label.getAttribute('title'), labelFor(model), locale);
+    }
+    locale = 'en';
+    model = 'a'.repeat(95);
+    await load();
+    for (const width of [1280, 768, 375]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const layout = await measure();
+      assert.equal(layout.outside || layout.overlap || layout.nameClipped, false, JSON.stringify({ width, ...layout }));
+      await (width <= 1180 ? page.locator('[data-slot-more]') : chip).click();
+      const list = page.locator('.slot-popover .slot-list');
+      assert.match(await list.locator('[data-slot="demo"] .slot-cooldowns li').textContent(), new RegExp(model));
+      assert.equal(await list.evaluate(node => node.scrollWidth - node.clientWidth), 0, `${width}px`);
+      await page.keyboard.press('Escape');
+    }
+    console.log('Long Claude model names: 375px in 9 locales, and 1280/768/375px with no header overlap or popover overflow.');
+
+    const measureSlot = () => chip.evaluate(button => {
+      const bounds = button.getBoundingClientRect();
+      const otherButtons = [...document.querySelectorAll('.bar button')]
+        .filter(other => other !== button && other.getClientRects().length);
+      const more = document.querySelector('[data-slot-more]:not([hidden])');
+      function part(selector, measureText = true) {
+        const el = button.querySelector(selector);
+        const box = el.getBoundingClientRect();
+        const text = document.createRange();
+        text.selectNodeContents(el);
+        const ink = measureText ? text.getBoundingClientRect() : box;
+        // Count visible text, allowing ellipsis inside the slot name box.
+        const left = Math.max(ink.left, box.left);
+        const right = Math.min(ink.right, box.right);
+        const overlap = other => {
+          if (!other || right <= left) return 0;
+          const target = other.getBoundingClientRect();
+          return ink.top < target.bottom && ink.bottom > target.top
+            ? Math.max(0, Math.min(right, target.right) - Math.max(left, target.left)) : 0;
+        };
+        return {
+          outside: right > left ? Math.max(0, bounds.left - left, right - bounds.right) : 0,
+          moreOverlap: overlap(more),
+          buttonOverlap: Math.max(0, ...otherButtons.map(overlap)),
+          width: box.width,
+          clipped: el.scrollWidth > el.clientWidth,
+        };
+      }
+      const probe = document.createElement('span');
+      probe.style.cssText = 'position:absolute;visibility:hidden;width:3ch;font:inherit';
+      button.querySelector('.slot-name').append(probe);
+      const minName = probe.getBoundingClientRect().width;
+      probe.remove();
+      return {
+        minName,
+        name: part('.slot-name'),
+        label: part('.slot-model-label'),
+        usage: part('.slot-usage', false),
+        chipOverflow: Math.max(0, button.scrollWidth - button.clientWidth),
+        more: more?.firstElementChild.textContent,
+      };
+    });
+
+    const longSlot = 'claude-production-operations-team-east-01';
+    locale = 'ko';
+    model = 'fable';
+    name = longSlot;
+    await page.setViewportSize({ width: 1280, height: 844 });
+    await load();
+    const samples = [];
+    for (const width of [1280, 768, 375]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const layout = await measureSlot();
+      samples.push({ width, ...layout });
+    }
+    console.log(`Long Claude slot name: ${JSON.stringify(samples)}`);
+    assert.equal(await label.textContent(), config.locales.ko['slots.model_resting'].replace('{model}', model));
+    for (const sample of samples) {
+      const { width, name, label, chipOverflow, more } = sample;
+      if (width <= 1180) assert.equal(more, '+3');
+      assert.ok(
+        !name.outside && !label.outside && !name.buttonOverlap && !label.buttonOverlap
+          && label.width > 0 && !label.clipped && !chipOverflow,
+        JSON.stringify(sample),
+      );
+    }
+
+    const knownModel = 'claude-sonnet-4-6-20261028';
+    for (const [width, language, slotName, modelName] of [
+      [1280, 'de', 'claude', knownModel],
+      [1181, 'de', longSlot, 'fable'],
+      [1280, 'nl', longSlot, knownModel],
+    ]) {
+      locale = language;
+      name = slotName;
+      model = modelName;
+      await page.setViewportSize({ width, height: 844 });
+      await load();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const layout = await measureSlot();
+      assert.ok(
+        layout.name.width >= layout.minName && layout.label.width > 0 && !layout.chipOverflow
+          && [layout.name, layout.label, layout.usage].every(part => !part.outside && !part.buttonOverlap),
+        JSON.stringify({ width, locale, slotName, model, ...layout }),
+      );
+    }
+    console.log('Current Claude slot name: at least 3ch with the model label in all 3 desktop cases.');
+
+    locale = 'de';
+    const slotName = 'claude';
+    name = slotName;
+    model = knownModel;
+    await load();
+    for (const width of [1181, 1190, 1200, 1210, 1220, 1230, 1240, 1250, 1260, 1270, 1280]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const layout = await measureSlot();
+      assert.ok(
+        layout.name.width >= layout.minName && layout.label.width > 0 && !layout.chipOverflow
+          && [layout.name, layout.label, layout.usage].every(part => !part.outside && !part.buttonOverlap),
+        JSON.stringify({ width, locale, slotName, model, ...layout }),
+      );
+    }
+    console.log('Current Claude slot name: at least 3ch across all 11 desktop widths.');
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkSlotInteractions(browser) {
   await checkUsageRegressions(browser);
   for (const [width, height, theme] of [
@@ -1422,6 +1681,7 @@ try {
       checkHeaderMatrix(browser),
       checkSlotInteractions(browser),
       Promise.all([
+        checkLongCooldownModels(browser),
         ...[1280, 375].map(width => checkUsageSlotOrder(browser, width)),
         checkUsageSlotOrder(browser, 375, 'scroll'),
         checkUsageSlotOrder(browser, 1280, 'session'),
