@@ -102,6 +102,11 @@ def _mock_cli_auth() -> object:
         "gemini": AuthResult(provider="gemini", status=AuthStatus.AUTHENTICATED),
     }
     with (
+        patch("ductor_bot.orchestrator.commands.check_all_auth", return_value=fake_auth),
+        patch(
+            "ductor_bot.orchestrator.selectors.model_selector.check_all_auth",
+            return_value=fake_auth,
+        ),
         patch("ductor_bot.cli.auth.check_all_auth", return_value=fake_auth),
         patch(
             "ductor_bot.cli.auth.check_provider_auth",
