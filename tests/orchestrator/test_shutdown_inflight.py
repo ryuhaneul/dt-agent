@@ -19,11 +19,7 @@ from ductor_bot.cli.auth import AuthResult, AuthStatus
 from ductor_bot.cli.types import AgentResponse
 from ductor_bot.config import AgentConfig
 from ductor_bot.infra.recovery import RecoveryPlanner
-from ductor_bot.infra.restart import (
-    consume_restart_marker,
-    write_restart_marker,
-    write_restart_sentinel,
-)
+from ductor_bot.infra.restart import consume_restart_marker, write_restart_marker
 from ductor_bot.messenger.matrix import startup as matrix_startup
 from ductor_bot.messenger.slack import startup as slack_startup
 from ductor_bot.messenger.telegram import startup as telegram_startup
@@ -157,10 +153,6 @@ def _supervisor(orch: Orchestrator, name: str, turn: asyncio.Task | None) -> Age
     return sup
 
 
-async def _trigger_sentinel(orch: Orchestrator, _turn_task: asyncio.Task) -> None:
-    write_restart_sentinel(CHAT, "restart", sentinel_path=orch.paths.ductor_home / "s.json")
-
-
 async def _trigger_marker_write(orch: Orchestrator, _turn_task: asyncio.Task) -> None:
     write_restart_marker(marker_path=orch.paths.ductor_home / "restart-requested")
 
@@ -192,7 +184,6 @@ async def _trigger_sub_restart(orch: Orchestrator, _turn_task: asyncio.Task) -> 
 
 
 TRIGGERS = [
-    pytest.param(_trigger_sentinel, id="restart-sentinel"),
     pytest.param(_trigger_marker_write, id="restart-marker-write"),
     pytest.param(_trigger_marker_consume, id="restart-marker-consume"),
     pytest.param(_trigger_stop_all, id="supervisor-stop-all"),

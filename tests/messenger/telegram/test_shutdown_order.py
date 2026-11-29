@@ -56,6 +56,11 @@ class _Recorder:
     def __init__(self, events: list[str]) -> None:
         self.events = events
         self.paths = SimpleNamespace(ductor_home=Path("unused"))
+        # what lifecycle.begin_shutdown reads: no active turn, nothing stopped by the user
+        self._inflight_tracker = SimpleNamespace(
+            active_scopes=lambda: (), mark_shutting_down=lambda _stopped: None
+        )
+        self._process_registry = SimpleNamespace(stopped_chats=set, stopped_topics=set)
         self.state: dict[str, object] = {}
         self.killed = asyncio.Event()
         self.bot: tg_app.TelegramBot | None = None
