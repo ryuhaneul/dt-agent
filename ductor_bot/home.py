@@ -12,6 +12,12 @@ def main_home_of(ductor_home: Path) -> Path:
     return ductor_home.parent.parent if ductor_home.parent.name == "agents" else ductor_home
 
 
+def linked_sub_home(main_home: Path, name: str) -> bool:
+    """Check whether a sub-agent home resolves outside the main home's agents directory."""
+    agents_dir = main_home.resolve() / "agents"
+    return (agents_dir / name).resolve().parent != agents_dir
+
+
 def require_main_home(ductor_home: Path | None = None) -> Path:
     """Resolve the home and stop a management command that targets a sub-agent."""
     if ductor_home is None:

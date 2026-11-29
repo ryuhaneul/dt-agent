@@ -1,0 +1,56 @@
+"""Sub-agent homes must resolve directly under the main home's agents directory."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from ductor_bot.home import linked_sub_home
+
+
+@pytest.mark.parametrize(
+    ("layout", "expected"),
+    [
+        ("standard", False),
+        ("linked_main", False),
+        ("missing_sub", False),
+        ("linked_sibling", False),
+        ("linked_outside", True),
+        ("linked_agents", True),
+        ("linked_within_main", True),
+        ("dangling_link", True),
+    ],
+)
+def test_linked_sub_home(tmp_path: Path, layout: str, expected: bool) -> None:
+    main_home = tmp_path / "home"
+    agents = main_home / "agents"
+    main_home.mkdir()
+    sub_home = agents / "sub1"
+    if layout == "linked_agents":
+        target = tmp_path / "outside" / "agents"
+        (target / "sub1").mkdir(parents=True)
+        os.symlink(target, agents, target_is_directory=True)  # noqa: PTH211
+    else:
+        agents.mkdir()
+
+    if layout in {"standard", "linked_main"}:
+        sub_home.mkdir()
+    if layout == "linked_main":
+        linked_main = tmp_path / "linked-home"
+        os.symlink(main_home, linked_main, target_is_directory=True)  # noqa: PTH211
+        main_home = linked_main
+    targets = {
+        "linked_sibling": agents / "sibling",
+        "linked_outside": tmp_path / "outside" / "sub1",
+        "linked_within_main": main_home / "data" / "sub1",
+        "dangling_link": tmp_path / "missing" / "sub1",
+    }
+    if layout in targets:
+        target = targets[layout]
+        if layout != "dangling_link":
+            target.mkdir(parents=True)
+        os.symlink(target, sub_home, target_is_directory=True)  # noqa: PTH211
+
+    assert linked_sub_home(main_home, "sub1") is expected

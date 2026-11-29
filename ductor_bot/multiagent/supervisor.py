@@ -14,11 +14,13 @@ from typing import TYPE_CHECKING, Any
 
 from ductor_bot.cli.process_registry import ProcessRegistry
 from ductor_bot.config import AgentConfig
+from ductor_bot.home import linked_sub_home
 from ductor_bot.i18n import t
 from ductor_bot.infra.agent_diagnostics import (
     Reason,
     create_error,
     item_label,
+    linked_home_error,
     name_format_error,
     safe_error,
     show_reason,
@@ -859,10 +861,12 @@ class AgentSupervisor:
             return StartResult(ok=False, reason="already running")
         return await self._create_sub_agent(sub_cfg)
 
-    async def _create_sub_agent(self, sub_cfg: SubAgentConfig) -> StartResult:
+    async def _create_sub_agent(self, sub_cfg: SubAgentConfig) -> StartResult:  # noqa: PLR0911
         name = sub_cfg.name
         if not valid_sub_name(name):
             return await self._exclude_sub(name, name_format_error(self._registry.index_for(name)))
+        if linked_sub_home(self._main_paths.ductor_home, name):
+            return await self._exclude_sub(name, linked_home_error(name))
 
         agent_home = self._main_paths.ductor_home / "agents" / name
         try:

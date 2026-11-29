@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from ductor_bot.config import AgentConfig
+from ductor_bot.i18n import t
 from ductor_bot.multiagent.models import SubAgentConfig
+from ductor_bot.multiagent.stack import AgentStack
 from ductor_bot.multiagent.supervisor import AgentSupervisor
 
 
@@ -241,3 +244,122 @@ async def test_running_sub_is_excluded_then_recovers_when_dependency_removed(
     assert supervisor.stacks["sub"] is stacks[1]
     assert "sub" not in supervisor._excluded
     assert create.await_count == 2
+
+
+async def test_linked_sub_home_is_excluded_without_creating_stack(tmp_path: Path) -> None:
+    main_home = tmp_path / "home"
+    agents = main_home / "agents"
+    agents.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    os.symlink(outside, agents / "sub1", target_is_directory=True)  # noqa: PTH211
+    supervisor = AgentSupervisor(AgentConfig(ductor_home=str(main_home)))
+    supervisor._notify_main_agent = AsyncMock()
+    sub = SubAgentConfig(name="sub1", transport="headless")
+
+    with (
+        patch.object(AgentStack, "create", new_callable=AsyncMock) as create,
+        patch.object(supervisor, "_supervised_run", new_callable=AsyncMock, return_value=0),
+    ):
+        first = await supervisor._start_sub_agent(sub)
+        second = await supervisor._start_sub_agent(sub)
+
+    create.assert_not_awaited()
+    assert not first.ok
+    assert second == first
+    assert supervisor._excluded["sub1"] == first.reason
+    assert "agents/sub1" in first.reason
+    assert str(outside) not in first.reason
+    assert "sub1" not in supervisor.stacks
+    supervisor._notify_main_agent.assert_awaited_once_with(
+        t(
+            "supervisor.excluded",
+            name="sub1",
+            reason=t("agent_reason.linked_home", path="agents/sub1"),
+        )
+    )
+
+
+async def test_sync_starts_standard_sub_when_linked_sub_is_excluded(tmp_path: Path) -> None:
+    main_home = tmp_path / "home"
+    agents = main_home / "agents"
+    (agents / "sub2").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    os.symlink(outside, agents / "sub1", target_is_directory=True)  # noqa: PTH211
+    supervisor = AgentSupervisor(AgentConfig(ductor_home=str(main_home)))
+    supervisor._stacks["main"] = MagicMock()
+    supervisor._registry.load = MagicMock(
+        return_value=[
+            SubAgentConfig(name="sub1", transport="headless"),
+            SubAgentConfig(name="sub2", transport="headless"),
+        ]
+    )
+    supervisor._notify_main_agent = AsyncMock()
+    standard_stack = MagicMock()
+
+    with (
+        patch.object(AgentStack, "create", return_value=standard_stack) as create,
+        patch.object(supervisor, "_supervised_run", new_callable=AsyncMock, return_value=0),
+    ):
+        await supervisor._sync_sub_agents()
+
+    assert set(supervisor.stacks) == {"main", "sub2"}
+    assert supervisor.stacks["sub2"] is standard_stack
+    create.assert_awaited_once()
+
+
+async def test_standard_sub_starts_under_a_symlinked_main_home(tmp_path: Path) -> None:
+    main_home = tmp_path / "home"
+    (main_home / "agents" / "sub1").mkdir(parents=True)
+    linked_main = tmp_path / "linked-home"
+    os.symlink(main_home, linked_main, target_is_directory=True)  # noqa: PTH211
+    supervisor = AgentSupervisor(AgentConfig(ductor_home=str(linked_main)))
+    supervisor._notify_main_agent = AsyncMock()
+    stack = MagicMock()
+
+    with (
+        patch.object(AgentStack, "create", return_value=stack) as create,
+        patch.object(supervisor, "_supervised_run", new_callable=AsyncMock, return_value=0),
+    ):
+        result = await supervisor._start_sub_agent(
+            SubAgentConfig(name="sub1", transport="headless")
+        )
+
+    assert result.ok
+    assert supervisor.stacks["sub1"] is stack
+    create.assert_awaited_once()
+    supervisor._notify_main_agent.assert_not_awaited()
+
+
+async def test_manual_start_recovers_after_linked_home_is_replaced(tmp_path: Path) -> None:
+    main_home = tmp_path / "home"
+    agents = main_home / "agents"
+    agents.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sub_home = agents / "sub1"
+    os.symlink(outside, sub_home, target_is_directory=True)  # noqa: PTH211
+    supervisor = AgentSupervisor(AgentConfig(ductor_home=str(main_home)))
+    supervisor._registry.load = MagicMock(
+        return_value=[SubAgentConfig(name="sub1", transport="headless")]
+    )
+    supervisor._notify_main_agent = AsyncMock()
+    stack = MagicMock()
+
+    with (
+        patch.object(AgentStack, "create", return_value=stack) as create,
+        patch.object(supervisor, "_supervised_run", new_callable=AsyncMock, return_value=0),
+    ):
+        message = await supervisor.start_agent_by_name("sub1")
+        reason = t("agent_reason.linked_home", path="agents/sub1")
+        assert message == t("supervisor.not_started", name="sub1", reason=reason)
+        create.assert_not_awaited()
+
+        sub_home.unlink()
+        sub_home.mkdir()
+        assert await supervisor.start_agent_by_name("sub1") == t("supervisor.started", name="sub1")
+
+    assert supervisor.stacks["sub1"] is stack
+    assert "sub1" not in supervisor._excluded
+    create.assert_awaited_once()

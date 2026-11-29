@@ -170,6 +170,12 @@ def start_error(exc: Exception) -> Reason:
     return Reason("start_error", f"agent start error ({name})", {"error": name})
 
 
+def linked_home_error(name: str) -> Reason:
+    path = f"agents/{name}"
+    text = f"home {path} resolves outside agents/ through a symbolic link"
+    return Reason("linked_home", text, {"path": path})
+
+
 def safe_error(index: int | None, exc: Exception) -> Reason:
     """Include only exception type and Pydantic field locations/error kinds."""
     detail = []
