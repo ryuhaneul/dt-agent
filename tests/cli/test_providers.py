@@ -233,7 +233,13 @@ async def test_provider_closes_subprocess_stream_before_cleanup(
         if provider == "claude":
             monkeypatch.setattr(cli, "_save_usage_events", save_usage)
         elif provider == "grok":
-            monkeypatch.setattr(cli, "_cleanup_prompt_files", provider_cleanup)
+            remove_prompt_files = cli._cleanup_prompt_files
+
+            def grok_cleanup() -> None:
+                provider_cleanup()
+                remove_prompt_files()
+
+            monkeypatch.setattr(cli, "_cleanup_prompt_files", grok_cleanup)
 
         async with aclosing(cli.send_streaming("test")) as stream:
             assert (await anext(stream)).type == "test"
