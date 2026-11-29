@@ -402,7 +402,7 @@ def _build_page(home: Path, config: AgentConfig, note: str = "") -> SelectorResp
         lengths,
         len(slots),
         remaining,
-        "accounts.slots_more",
+        "accounts.slots_more" if config.webchat.enabled else "usage.slots_more",
         line_length=_account_plain_html_length,
     )
     lines.extend(line for section in sections[:shown] for line in section)
