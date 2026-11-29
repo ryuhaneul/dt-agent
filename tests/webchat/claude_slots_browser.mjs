@@ -1695,15 +1695,17 @@ async function checkNarrowUsageBars(browser) {
       });
       return strings['slots.reset_at'].replace('{time}', time);
     });
-    for (const [width, height] of [[360, 800], [375, 844], [390, 844]]) {
+    for (const [width, height] of [[280, 653], [360, 800], [375, 844], [390, 844]]) {
       await page.setViewportSize({ width, height });
       assert.deepEqual(await popover.locator('.slot-reset').allTextContents(), resets);
       const layout = await popover.evaluate(panel => {
         const { left, right } = panel.getBoundingClientRect();
         const list = panel.querySelector('.slot-list');
+        const windows = panel.querySelector('.slot-windows');
         return {
           overflow: left < 0 || right > innerWidth || panel.scrollWidth > panel.clientWidth
-            || list.scrollWidth > list.clientWidth || document.documentElement.scrollWidth > innerWidth,
+            || list.scrollWidth > list.clientWidth || document.documentElement.scrollWidth > innerWidth
+            || windows.scrollWidth > windows.clientWidth,
           bars: [...panel.querySelectorAll('.slot-window')].map(row => {
             const bar = row.querySelector('.slot-meter').getBoundingClientRect();
             const overlaps = [...row.querySelectorAll('.slot-percent, .slot-reset')].some(label => {
