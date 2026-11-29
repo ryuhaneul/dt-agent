@@ -278,7 +278,7 @@ async def _cleanup_interrupted_stream(
         await process.communicate()
 
 
-async def run_streaming_subprocess(
+async def run_streaming_subprocess(  # noqa: C901, PLR0912, PLR0915 -- subprocess lifecycle
     config: CLIConfig,
     spec: SubprocessSpec,
     line_handler: LineHandler,
@@ -333,6 +333,7 @@ async def run_streaming_subprocess(
     )
     stderr_drain = asyncio.create_task(process.stderr.read())
     group_terminated = False
+    timer_slot: list[asyncio.Timeout] = []
 
     try:
         try:
@@ -341,6 +342,7 @@ async def run_streaming_subprocess(
                 spec,
                 line_handler,
                 stderr_drain=stderr_drain if spec.terminate_on_close else None,
+                timer_slot=timer_slot,
             ):
                 yield _flag_stale(event, tracked)
             stderr_bytes = await stderr_drain
@@ -361,6 +363,9 @@ async def run_streaming_subprocess(
                 is_error=True,
             )
             return
+        except BaseException:
+            _disarm_stream_timer(timer_slot)
+            raise
         finally:
             if not stdin_feed.done():
                 stdin_feed.cancel()
@@ -376,6 +381,9 @@ async def run_streaming_subprocess(
             await await_process_cleanup(
                 _cleanup_interrupted_stream(process, exc, group_terminated=group_terminated)
             )
+        elif process.returncode is None and (tracked is None or tracked.terminating == 0):
+            force_kill_process_tree(process.pid)
+            await await_process_cleanup(_finish_interrupted_stream_pipes(process))
         raise
 
     handler = post_handler or _default_post_handler
@@ -388,12 +396,20 @@ async def run_streaming_subprocess(
 # ---------------------------------------------------------------------------
 
 
+def _disarm_stream_timer(slot: list[asyncio.Timeout]) -> None:
+    """Disarm the consumer task's deadline before awaiting stream cleanup."""
+    if slot and not slot[0].expired():
+        with contextlib.suppress(RuntimeError):
+            slot[0].reschedule(None)
+
+
 async def _stream_with_timeout(
     process: asyncio.subprocess.Process,
     spec: SubprocessSpec,
     line_handler: LineHandler,
     *,
     stderr_drain: asyncio.Task[bytes] | None = None,
+    timer_slot: list[asyncio.Timeout] | None = None,
 ) -> AsyncGenerator[StreamEvent, None]:
     """Read stdout lines and optionally wait for stderr under the same timeout.
 
@@ -403,11 +419,17 @@ async def _stream_with_timeout(
     """
     if spec.timeout_controller:
         async for event in _stream_with_controller(
-            process, spec.timeout_controller, line_handler, stderr_drain=stderr_drain
+            process,
+            spec.timeout_controller,
+            line_handler,
+            stderr_drain=stderr_drain,
+            timer_slot=timer_slot,
         ):
             yield event
     else:
-        async with asyncio.timeout(spec.timeout_seconds):
+        async with asyncio.timeout(spec.timeout_seconds) as cm:
+            if timer_slot is not None:
+                timer_slot[:] = [cm]
             while True:
                 line_bytes = await process.stdout.readline()  # type: ignore[union-attr]
                 if not line_bytes:
@@ -426,6 +448,7 @@ async def _stream_with_controller(
     line_handler: LineHandler,
     *,
     stderr_drain: asyncio.Task[bytes] | None = None,
+    timer_slot: list[asyncio.Timeout] | None = None,
 ) -> AsyncGenerator[StreamEvent, None]:
     """Streaming read loop managed by a :class:`TimeoutController`.
 
@@ -441,7 +464,9 @@ async def _stream_with_controller(
         stdout_finished = False
         while True:
             try:
-                async with asyncio.timeout(timeout_secs):
+                async with asyncio.timeout(timeout_secs) as cm:
+                    if timer_slot is not None:
+                        timer_slot[:] = [cm]
                     while True:
                         line_bytes = await process.stdout.readline()  # type: ignore[union-attr]
                         if not line_bytes:

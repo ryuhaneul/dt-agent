@@ -610,15 +610,17 @@ class ClaudeCodeCLI(BaseCLI):
                         yield event
             return
 
-        async for event in self._send_streaming_once(
+        stream = self._send_streaming_once(
             prompt,
             resume_session=resume_session,
             continue_session=continue_session,
             timeout_seconds=timeout_seconds,
             timeout_controller=timeout_controller,
             slot_name=None,
-        ):
-            yield event
+        )
+        async with contextlib.aclosing(stream):
+            async for event in stream:
+                yield event
 
     async def _stream_attempt(  # noqa: PLR0913
         self,
@@ -800,7 +802,7 @@ class ClaudeCodeCLI(BaseCLI):
             exec_cmd, use_cwd = cmd, str(self._working_dir)
             _log_cmd(exec_cmd, streaming=True)
 
-            async for event in run_streaming_subprocess(
+            stream = run_streaming_subprocess(
                 config=self._config,
                 spec=SubprocessSpec(
                     exec_cmd,
@@ -813,8 +815,10 @@ class ClaudeCodeCLI(BaseCLI):
                 ),
                 line_handler=partial(self._usage_line_handler, usage_events=usage_events),
                 provider_label="CLI",
-            ):
-                yield event
+            )
+            async with contextlib.aclosing(stream):
+                async for event in stream:
+                    yield event
         finally:
             try:
                 await self._save_usage_events(usage_events, slot_name)

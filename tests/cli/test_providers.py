@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from typing import TYPE_CHECKING
+
+import pytest
 
 from ductor_bot.cli.base import CLIConfig
 from ductor_bot.cli.claude_provider import ClaudeCodeCLI, _unlink_prompt_files
 from ductor_bot.cli.codex_provider import CodexCLI
+from ductor_bot.cli.grok_provider import GrokCLI
+from ductor_bot.cli.stream_events import StreamEvent
 
 if TYPE_CHECKING:
-    import pytest
+    from pathlib import Path
 
 # -- ClaudeCodeCLI command building --
 
@@ -190,3 +196,55 @@ def test_codex_build_command_with_images(monkeypatch: pytest.MonkeyPatch) -> Non
     cmd = cli._build_command("hello")
     assert "--image" in cmd
     assert "img.png" in cmd
+
+
+@pytest.mark.parametrize(
+    ("provider", "cli_cls"),
+    [("claude", ClaudeCodeCLI), ("codex", CodexCLI), ("grok", GrokCLI)],
+)
+async def test_provider_closes_subprocess_stream_before_cleanup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str, cli_cls: type
+) -> None:
+    if provider == "grok":
+        monkeypatch.setattr("ductor_bot.cli.grok_provider.which", lambda _: "/usr/bin/grok")
+    config = CLIConfig(
+        provider=provider, model="test", working_dir=str(tmp_path), ductor_home=tmp_path
+    )
+    cli = cli_cls(config)
+    order: list[str] = []
+
+    async def subprocess_events() -> AsyncGenerator[StreamEvent, None]:
+        try:
+            yield StreamEvent(type="test")
+        finally:
+            order.append("subprocess close")
+
+    def provider_cleanup() -> None:
+        order.append("provider cleanup")
+
+    async def save_usage(*_args: object) -> None:
+        provider_cleanup()
+
+    async with aclosing(subprocess_events()) as child_stream:
+        monkeypatch.setattr(
+            f"ductor_bot.cli.{provider}_provider.run_streaming_subprocess",
+            lambda **_kwargs: child_stream,
+        )
+        if provider == "claude":
+            monkeypatch.setattr(cli, "_save_usage_events", save_usage)
+        elif provider == "grok":
+            remove_prompt_files = cli._cleanup_prompt_files
+
+            def grok_cleanup() -> None:
+                provider_cleanup()
+                remove_prompt_files()
+
+            monkeypatch.setattr(cli, "_cleanup_prompt_files", grok_cleanup)
+
+        async with aclosing(cli.send_streaming("test")) as stream:
+            assert (await anext(stream)).type == "test"
+
+        expected = ["subprocess close"]
+        if provider != "codex":
+            expected.append("provider cleanup")
+        assert order == expected
