@@ -12,6 +12,19 @@ def main_home_of(ductor_home: Path) -> Path:
     return ductor_home.parent.parent if ductor_home.parent.name == "agents" else ductor_home
 
 
+def linked_sub_home(main_home: Path, name: str) -> bool:
+    """Flag a home that the stack's own path resolution does not place directly under agents."""
+    try:
+        agents_dir = main_home.resolve() / "agents"
+        resolved = (agents_dir / name).resolve()
+    except (OSError, RuntimeError):
+        return True
+    # Python 3.13 leaves a symbolic link loop unresolved instead of raising.
+    if os.path.islink(agents_dir) or os.path.islink(resolved):  # noqa: PTH114 -- no raise
+        return True
+    return resolved.parent != agents_dir
+
+
 def require_main_home(ductor_home: Path | None = None) -> Path:
     """Resolve the home and stop a management command that targets a sub-agent."""
     if ductor_home is None:

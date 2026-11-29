@@ -18,6 +18,7 @@ from ductor_bot.infra.agent_diagnostics import (
     Reason,
     create_error,
     joined,
+    linked_home_error,
     name_format_error,
     safe_error,
     show_reason,
@@ -161,3 +162,14 @@ async def test_display_name_uses_the_structured_reason_not_a_text_prefix(
     assert supervisor._display_name("sub1", "item #9 looks like a label") == "sub1"
     init("ko")
     assert supervisor._display_name("x", safe_error(5, ValueError("x")), shown=True) == "항목 #5"
+
+
+def test_linked_home_reason_renders_in_english_and_korean() -> None:
+    reason = linked_home_error("sub1")
+    assert reason.kind == "linked_home"
+    init("en")
+    assert show_reason(reason) == str(reason)
+    assert show_reason(reason) == t("agent_reason.linked_home", path="agents/sub1")
+    init("ko")
+    assert show_reason(reason) == "홈 경로 agents/sub1가 agents/ 바로 아래로 풀리지 않아요"
+    assert show_reason(reason) == t("agent_reason.linked_home", path="agents/sub1")

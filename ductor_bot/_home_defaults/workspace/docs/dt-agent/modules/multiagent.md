@@ -92,6 +92,7 @@ Merge behavior:
 - `memory_lint` is the exception to inheritance: a sub never takes main's value; it gets the framework defaults (`mode: "structure"`) plus the optional partial `memory_lint` object of its own `agents.json` entry (for example `"memory_lint": {"mode": "full"}`). See [MemoryLintConfig](../config.md#memorylintconfig)
 - always forced:
   - `ductor_home=<main_home>/agents/<name>/` (default host main home `~/.ductor`)
+    - The sub-agent home must resolve to a directory directly under the main home's `agents/`. If it resolves anywhere else (for example through a symbolic link at `agents/<name>` or at `agents/` itself) or is part of a symbolic link loop, the supervisor excludes that sub-agent and notifies the main agent. Other agents can start and run as usual. The main home itself can be a symbolic link.
   - sub-agent `telegram_token`, `allowed_user_ids`, `allowed_group_ids`
   - `api.enabled=false` unless explicitly provided for sub-agent
 
@@ -121,7 +122,7 @@ Headless result notices name the processing session without suggesting continuat
 Isolated per sub-agent:
 
 - transport credentials and auth (Telegram token, Matrix account, or none for headless)
-- workspace and files under `<main_home>/agents/<name>/`
+- workspace and files under `<main_home>/agents/<name>/` (linked homes outside `agents/` are unsupported, see above)
 - `sessions.json`, `named_sessions.json`, cron/webhook state
 
 Shared across process:
