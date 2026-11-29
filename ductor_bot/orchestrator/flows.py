@@ -1069,10 +1069,12 @@ async def _named_flow_turn(
         or _reg.was_interrupted(key.chat_id)
     ):
         _reg.clear_interrupt(key.chat_id)
-        ns.status = "idle"
+        if ns.status != "ended":
+            ns.status = "idle"
         return OrchestratorResult(text="")
     if response.is_error:
-        ns.status = "idle"
+        if ns.status != "ended":
+            ns.status = "idle"
         return OrchestratorResult(
             text=f"{tag}{t('error.generic', detail=show_cli_error(response.result[:500]))}"
         )
@@ -1107,7 +1109,7 @@ async def named_session_streaming(  # noqa: PLR0913
     )
 
 
-async def _named_streaming_turn(  # noqa: PLR0913
+async def _named_streaming_turn(  # noqa: PLR0913, C901
     orch: Orchestrator,
     key: SessionKey,
     session_name: str,
@@ -1197,10 +1199,12 @@ async def _named_streaming_turn(  # noqa: PLR0913
         or _reg2.was_interrupted(key.chat_id)
     ):
         _reg2.clear_interrupt(key.chat_id)
-        ns.status = "idle"
+        if ns.status != "ended":
+            ns.status = "idle"
         return OrchestratorResult(text="")
     if response.is_error:
-        ns.status = "idle"
+        if ns.status != "ended":
+            ns.status = "idle"
         return OrchestratorResult(
             text=f"{tag}{t('error.generic', detail=show_cli_error(response.result[:500]))}"
         )

@@ -788,6 +788,75 @@ async def test_a_late_response_does_not_revive_an_ended_session(orch: Orchestrat
     assert fresh.session_id == ""
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_ending_named_session_during_auth_keeps_it_ended(
+    orch: Orchestrator, monkeypatch: pytest.MonkeyPatch, streaming: bool
+) -> None:
+    sessions = orch._named_sessions
+    ns = sessions.create(CHAT, "claude", "opus", "initial prompt")
+    sessions.update_after_response(CHAT, ns.name, "sid-initial")
+    checking_auth = asyncio.Event()
+    auth_complete = asyncio.Event()
+
+    async def check_auth(_orch: Orchestrator, _provider: str) -> None:
+        checking_auth.set()
+        await auth_complete.wait()
+
+    monkeypatch.setattr("ductor_bot.orchestrator.flows._user_auth_warning", check_auth)
+    flow = named_session_streaming if streaming else named_session_flow
+    task = asyncio.create_task(flow(orch, KEY, ns.name, "follow-up"))
+    try:
+        await asyncio.wait_for(checking_auth.wait(), 5)
+        assert await orch.end_named_session(CHAT, ns.name)
+    finally:
+        auth_complete.set()
+        reply = await asyncio.wait_for(task, 5)
+
+    assert "done follow-up" in reply.text
+    assert ns.status == "ended"
+    assert ns not in sessions.list_active(CHAT)
+    stored = json.loads(orch.paths.named_sessions_path.read_text())["sessions"]
+    assert ns.name not in {entry["name"] for entry in stored}
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("outcome", ["error", "interrupted"])
+async def test_ending_named_session_during_cli_keeps_it_ended(
+    orch: Orchestrator, monkeypatch: pytest.MonkeyPatch, streaming: bool, outcome: str
+) -> None:
+    sessions = orch._named_sessions
+    ns = sessions.create(CHAT, "claude", "opus", "initial prompt")
+    sessions.update_after_response(CHAT, ns.name, "sid-initial")
+    cli_running = asyncio.Event()
+    cli_complete = asyncio.Event()
+
+    async def execute(_request: object, **_callbacks: object) -> AgentResponse:
+        cli_running.set()
+        await cli_complete.wait()
+        return AgentResponse(result="CLI failed", is_error=outcome == "error")
+
+    method = "execute_streaming" if streaming else "execute"
+    monkeypatch.setattr(orch._cli_service, method, execute)
+    flow = named_session_streaming if streaming else named_session_flow
+    task = asyncio.create_task(flow(orch, KEY, ns.name, "follow-up"))
+    try:
+        await asyncio.wait_for(cli_running.wait(), 5)
+        assert await orch.end_named_session(CHAT, ns.name)
+        if outcome == "interrupted":
+            orch._process_registry._interrupted.add(CHAT)
+    finally:
+        cli_complete.set()
+        reply = await asyncio.wait_for(task, 5)
+
+    if outcome == "interrupted":
+        assert reply.text == ""
+        assert not orch._process_registry.was_interrupted(CHAT)
+    else:
+        assert "CLI failed" in reply.text
+    assert ns.status == "ended"
+    assert ns not in sessions.list_active(CHAT)
+
+
 async def test_ending_a_session_stops_both_process_labels(orch: Orchestrator) -> None:
     _gates(orch)
     ns = _session(orch)
