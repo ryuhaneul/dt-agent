@@ -13,6 +13,7 @@ Grok Build CLI surface (headless) closely mirrors Claude Code:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 from collections.abc import AsyncGenerator
@@ -179,7 +180,7 @@ class GrokCLI(BaseCLI):
             accumulated: list[str] = []
             saw_result = False
 
-            async for event in run_streaming_subprocess(
+            stream = run_streaming_subprocess(
                 config=self._config,
                 spec=SubprocessSpec(
                     exec_cmd,
@@ -190,16 +191,18 @@ class GrokCLI(BaseCLI):
                 ),
                 line_handler=_grok_line_handler,
                 provider_label="Grok Build",
-            ):
-                if isinstance(event, AssistantTextDelta) and event.text:
-                    accumulated.append(event.text)
-                out = event
-                if isinstance(event, ResultEvent):
-                    saw_result = True
-                    # Grok end events often omit the full text; fill from deltas.
-                    if not event.result and accumulated:
-                        out = event.model_copy(update={"result": "".join(accumulated)})
-                yield out
+            )
+            async with contextlib.aclosing(stream):
+                async for event in stream:
+                    if isinstance(event, AssistantTextDelta) and event.text:
+                        accumulated.append(event.text)
+                    out = event
+                    if isinstance(event, ResultEvent):
+                        saw_result = True
+                        # Grok end events often omit the full text; fill from deltas.
+                        if not event.result and accumulated:
+                            out = event.model_copy(update={"result": "".join(accumulated)})
+                    yield out
 
             if not saw_result and accumulated:
                 yield ResultEvent(type="result", result="".join(accumulated), is_error=False)

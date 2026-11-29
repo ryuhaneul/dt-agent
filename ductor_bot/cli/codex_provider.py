@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 from collections.abc import AsyncGenerator
@@ -234,7 +235,7 @@ class CodexCLI(BaseCLI):
                 state.last_error_message,
             )
 
-        async for event in run_streaming_subprocess(
+        stream = run_streaming_subprocess(
             config=self._config,
             spec=SubprocessSpec(
                 exec_cmd,
@@ -247,8 +248,10 @@ class CodexCLI(BaseCLI):
             line_handler=line_handler,
             provider_label="Codex",
             post_handler=post_handler,
-        ):
-            yield event
+        )
+        async with contextlib.aclosing(stream):
+            async for event in stream:
+                yield event
 
     @staticmethod
     def _parse_output(

@@ -39,6 +39,7 @@ class TrackedProcess:
     registered_at: float = field(default_factory=time.time)
     limit_seconds: float | None = None  # the request's own limit, when it has one
     stale_killed: bool = False  # set before the stale cleanup kills it
+    terminating: int = 0
 
 
 class ProcessRegistry:
@@ -344,20 +345,19 @@ def _stale_age(tracked: TrackedProcess, default: float) -> float:
     return default
 
 
-def _send_sigterm(entries: list[TrackedProcess]) -> int:
-    """Terminate all live processes. Returns count signalled."""
-    count = 0
+def _send_sigterm(entries: list[TrackedProcess], signalled: list[TrackedProcess]) -> None:
+    """Terminate live processes and record which entries were signalled."""
     for tracked in entries:
         if tracked.process.returncode is not None:
             continue
         try:
             _close_stdin(tracked.process)
             terminate_process_tree(tracked.process.pid)
+            tracked.terminating += 1
+            signalled.append(tracked)
             logger.debug("Terminate sent: pid=%s label=%s", tracked.process.pid, tracked.label)
-            count += 1
         except ProcessLookupError:
             pass
-    return count
 
 
 def _send_sigkill(entries: list[TrackedProcess]) -> None:
@@ -390,15 +390,20 @@ async def _kill_processes(
     """SIGTERM -> wait -> SIGKILL for each process. Returns count killed."""
     if not entries:
         return 0
-    killed = _send_sigterm(entries)
-    if not killed:
-        return 0
-    grace = _SIGTERM_GRACE_SECONDS if budget is None else budget.cap(_SIGTERM_GRACE_SECONDS)
-    await asyncio.sleep(grace)
-    _send_sigkill(entries)
-    await _reap(entries, budget)
-    logger.info("Killed %d CLI process(es)", killed)
-    return killed
+    signalled: list[TrackedProcess] = []
+    try:
+        _send_sigterm(entries, signalled)
+        if not signalled:
+            return 0
+        grace = _SIGTERM_GRACE_SECONDS if budget is None else budget.cap(_SIGTERM_GRACE_SECONDS)
+        await asyncio.sleep(grace)
+        _send_sigkill(entries)
+        await _reap(entries, budget)
+        logger.info("Killed %d CLI process(es)", len(signalled))
+        return len(signalled)
+    finally:
+        for tracked in signalled:
+            tracked.terminating -= 1
 
 
 def _close_stdin(process: asyncio.subprocess.Process) -> None:

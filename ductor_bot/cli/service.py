@@ -153,6 +153,7 @@ class CLIService:
         self._models = models
         self._available_providers = available_providers
         self._process_registry = process_registry
+        self._stream_close_tasks: set[asyncio.Task[None]] = set()
         self._working_dir_resolver: Callable[[AgentRequest], str | None] | None = None
 
     def set_working_dir_resolver(self, resolver: Callable[[AgentRequest], str | None]) -> None:
@@ -280,22 +281,34 @@ class CLIService:
         )
 
         try:
-            async for event in cli.send_streaming(
+            stream = cli.send_streaming(
                 prompt=request.cli_prompt,
                 resume_session=request.resume_session,
                 continue_session=request.continue_session,
                 timeout_seconds=request.timeout_seconds,
                 timeout_controller=request.timeout_controller,
-            ):
-                if self._process_registry.was_aborted(
-                    request.chat_id
-                ) or self._process_registry.was_aborted_topic(request.chat_id, request.topic_id):
-                    logger.info("Streaming aborted mid-stream chat=%d", request.chat_id)
-                    break
-                text, result = await callbacks.dispatch(event)
-                accumulated_text += text
-                if result is not None:
-                    result_event = result
+            )
+            exhausted = False
+            try:
+                async for event in stream:
+                    if self._process_registry.was_aborted(
+                        request.chat_id
+                    ) or self._process_registry.was_aborted_topic(
+                        request.chat_id, request.topic_id
+                    ):
+                        logger.info("Streaming aborted mid-stream chat=%d", request.chat_id)
+                        break
+                    text, result = await callbacks.dispatch(event)
+                    accumulated_text += text
+                    if result is not None:
+                        result_event = result
+                else:
+                    exhausted = True
+            finally:
+                if not exhausted:
+                    close_task = asyncio.create_task(stream.aclose())
+                    self._stream_close_tasks.add(close_task)
+                    close_task.add_done_callback(self._stream_close_done)
         except asyncio.CancelledError:
             raise
         except (OSError, RuntimeError, ValueError, UnicodeDecodeError):
@@ -339,6 +352,11 @@ class CLIService:
             num_turns=result_event.num_turns,
         )
         return _cli_response_to_agent_response(cli_resp)
+
+    def _stream_close_done(self, task: asyncio.Task[None]) -> None:
+        self._stream_close_tasks.discard(task)
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logger.warning("Failed to close CLI stream", exc_info=error)
 
     async def _handle_stream_fallback(
         self,

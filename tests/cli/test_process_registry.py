@@ -14,6 +14,7 @@ from ductor_bot.cli.process_registry import (
     _PRESERVED_LABEL_PREFIXES,
     ProcessRegistry,
     TrackedProcess,
+    _kill_processes,
 )
 
 
@@ -608,3 +609,50 @@ async def test_a_user_kill_does_not_mark_the_process() -> None:
         await reg.kill_for_task("ab12")
 
     assert tracked.stale_killed is False
+
+
+@pytest.mark.parametrize("overlap", [False, True])
+async def test_registry_counts_each_pending_termination(
+    monkeypatch: pytest.MonkeyPatch, overlap: bool
+) -> None:
+    started: asyncio.Queue[asyncio.Event] = asyncio.Queue()
+    process = _mock_process()
+    tracked = TrackedProcess(process=process, chat_id=1, label="test")
+
+    async def wait_grace(_delay: float) -> None:
+        release = asyncio.Event()
+        started.put_nowait(release)
+        await release.wait()
+
+    def kill(pid: int) -> None:
+        assert pid == process.pid
+        process.returncode = -9
+
+    monkeypatch.setattr("ductor_bot.cli.process_registry.asyncio.sleep", wait_grace)
+    kill_mock = MagicMock(side_effect=kill)
+    monkeypatch.setattr("ductor_bot.cli.process_registry.force_kill_process_tree", kill_mock)
+    first = asyncio.create_task(_kill_processes([tracked]))
+    tasks = [first]
+    try:
+        await asyncio.wait_for(started.get(), 2)
+        assert getattr(tracked, "terminating", 0) == 1
+        if overlap:
+            second = asyncio.create_task(_kill_processes([tracked]))
+            tasks.append(second)
+            release = await asyncio.wait_for(started.get(), 2)
+            assert tracked.terminating == 2
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert tracked.terminating == int(overlap)
+        kill_mock.assert_not_called()
+        if overlap:
+            release.set()
+            assert await asyncio.wait_for(second, 2) == 1
+            kill_mock.assert_called_once_with(process.pid)
+        assert tracked.terminating == 0
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

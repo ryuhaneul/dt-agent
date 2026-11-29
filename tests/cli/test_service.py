@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator
-from typing import TYPE_CHECKING, Any
+from contextlib import suppress
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from ductor_bot.cli.process_registry import ProcessRegistry
 from ductor_bot.cli.service import CLIService, CLIServiceConfig
 from ductor_bot.cli.stream_events import StreamEvent, ToolUseEvent
 from ductor_bot.cli.types import AgentRequest, AgentResponse, CLIResponse
 from ductor_bot.config import ModelRegistry
-
-if TYPE_CHECKING:
-    import pytest
 
 
 def _make_service(**overrides: Any) -> CLIService:
@@ -425,3 +426,90 @@ def test_make_cli_partial_messages_flag_is_explicit_and_defaults_off() -> None:
         assert create.call_args.args[0].include_partial_messages is False
         svc._make_cli(AgentRequest(prompt="hello", include_partial_messages=True))
         assert create.call_args.args[0].include_partial_messages is True
+
+
+@pytest.mark.parametrize(
+    ("exit_mode", "close_error"),
+    [
+        ("callback_error", None),
+        ("callback_cancelled", None),
+        ("break", RuntimeError),
+        ("break", asyncio.CancelledError),
+    ],
+)
+async def test_service_closes_abandoned_stream_without_waiting(
+    caplog: pytest.LogCaptureFixture, exit_mode: str, close_error: type[BaseException] | None
+) -> None:
+    from ductor_bot.cli.stream_events import AssistantTextDelta
+
+    svc = _make_service()
+    callback_started = asyncio.Event()
+    close_started = asyncio.Event()
+    release_close = asyncio.Event()
+
+    async def on_text(_text: str) -> None:
+        callback_started.set()
+        if exit_mode == "callback_error":
+            msg = "callback failed"
+            raise ValueError(msg)
+        await asyncio.Future()
+
+    async def events() -> AsyncGenerator[StreamEvent, None]:
+        try:
+            yield AssistantTextDelta(type="assistant", text="first")
+        finally:
+            close_started.set()
+            await release_close.wait()
+            if close_error is not None:
+                msg = "close failed"
+                raise close_error(msg)
+
+    stream = events()
+    cli = MagicMock(
+        send_streaming=MagicMock(return_value=stream),
+        send=AsyncMock(return_value=CLIResponse(result="fallback")),
+    )
+    if exit_mode == "break":
+        await svc._process_registry.kill_all(1)
+
+    with patch("ductor_bot.cli.service.create_cli", return_value=cli):
+        consumer = asyncio.create_task(
+            svc.execute_streaming(AgentRequest(prompt="hello", chat_id=1), on_text_delta=on_text)
+        )
+        try:
+            if exit_mode == "callback_cancelled":
+                await asyncio.wait_for(callback_started.wait(), 2)
+                consumer.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(consumer, 2)
+            else:
+                response = await asyncio.wait_for(consumer, 2)
+                if exit_mode == "break":
+                    assert response.result == ""
+                    assert not response.stream_fallback
+                else:
+                    assert response.result == "fallback"
+                    assert response.stream_fallback
+            assert cli.send.await_count == int(exit_mode == "callback_error")
+
+            await asyncio.wait_for(close_started.wait(), 1)
+            (closer,) = svc._stream_close_tasks
+            assert not closer.done()
+            release_close.set()
+            await asyncio.wait_for(asyncio.gather(closer, return_exceptions=True), 2)
+            assert not svc._stream_close_tasks
+            warnings = [
+                record
+                for record in caplog.records
+                if record.name == "ductor_bot.cli.service"
+                and record.getMessage() == "Failed to close CLI stream"
+            ]
+            assert len(warnings) == int(close_error is RuntimeError)
+        finally:
+            release_close.set()
+            if not consumer.done():
+                consumer.cancel()
+            await asyncio.gather(consumer, return_exceptions=True)
+            await asyncio.gather(*getattr(svc, "_stream_close_tasks", ()), return_exceptions=True)
+            with suppress(RuntimeError, asyncio.CancelledError):
+                await stream.aclose()
