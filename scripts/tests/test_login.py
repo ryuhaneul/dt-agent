@@ -524,27 +524,38 @@ set -eu
 [[ "$1" == compose && "$2" == --project-directory ]] || exit 97
 shift 3
 case "$1" in
-    ps) echo fixture-container ;;
+    ps)
+        if [[ -n "${FAKE_REMOVE_SLOT_ON_PS:-}" ]]; then
+            rmdir "$DUCTOR_HOME/.cli-auth/$FAKE_REMOVE_SLOT_ON_PS"
+        fi
+        echo fixture-container
+        ;;
     exec)
         [[ "$2" == -e && "$3" == CLAUDE_CONFIG_DIR=* && "$4 $5 $6" == "ductor-bot claude /login" ]] || exit 98
+        touch "$DUCTOR_HOME/exec-called"
         printf '{}' > "$DUCTOR_HOME/.cli-auth/${3##*/}/.credentials.json"
         ;;
     *) exit 99 ;;
 esac
 """)
         existing = "claude-production-operations-team-east-01"
-        auth = self.home / ".cli-auth"
-        (auth / existing).mkdir(parents=True)
-        for name, canonical, status in (
-            ("a" * 25, "claude-" + "a" * 25, 0),
-            ("a" * 26, "claude-" + "a" * 26, 2),
-            (existing, existing, 0),
-        ):
-            with self.subTest(name=name):
+        cases = (
+            ("a" * 25, "claude-" + "a" * 25, 0, ""),
+            ("a" * 26, "claude-" + "a" * 26, 2, ""),
+            (existing, existing, 0, ""),
+            (existing, existing, 2, existing),
+        )
+        for index, (name, canonical, status, remove_on_ps) in enumerate(cases):
+            with self.subTest(name=name, remove_on_ps=bool(remove_on_ps)):
+                home = self.home / str(index)
+                home.mkdir()
+                auth = home / ".cli-auth"
                 directory = auth / canonical
+                if name == existing:
+                    directory.mkdir(parents=True)
                 result = subprocess.run(
                     ["bash", str(SCRIPT), "claude", name],
-                    env=self.env,
+                    env=dict(self.env, DUCTOR_HOME=str(home), FAKE_REMOVE_SLOT_ON_PS=remove_on_ps),
                     input="",
                     capture_output=True,
                     text=True,
@@ -555,6 +566,10 @@ esac
                 if status == 2:
                     assert "Claude slot name is too long" in result.stderr
                     assert not directory.exists()
+                    assert not (home / "exec-called").exists()
+                    assert not (auth / "_shared-projects").exists()
+                    if not remove_on_ps:
+                        assert not auth.exists()
                 else:
                     assert (directory / ".credentials.json").is_file()
 

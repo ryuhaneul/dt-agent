@@ -440,24 +440,51 @@ async def test_manager_prepares_before_cli_then_shares_and_registers_after_succe
 
 
 @pytest.mark.parametrize(
-    ("name", "new_slot", "rejected"),
+    ("name", "new_slot", "existing_kind", "expected_error"),
     [
-        pytest.param("a" * 25, True, False, id="new-32"),
-        pytest.param("a" * 26, True, True, id="new-33"),
-        pytest.param("claude-production-operations-team-east-01", False, False, id="existing-41"),
+        pytest.param("a" * 25, True, None, None, id="new-32"),
+        pytest.param("a" * 26, True, None, "invalid_slot", id="new-33"),
+        pytest.param("a" * 249, True, None, "invalid_slot", id="new-256"),
+        pytest.param(
+            "claude-production-operations-team-east-01", False, "oauth", None, id="existing-41"
+        ),
+        pytest.param(
+            "claude-production-operations-team-east-01",
+            True,
+            "api_key",
+            "api_key_slot",
+            id="existing-41-api-key",
+        ),
+        pytest.param(
+            "claude-production-operations-team-east-01",
+            True,
+            "api_key_detached",
+            "api_key_slot",
+            id="existing-41-api-key-detached",
+        ),
     ],
 )
-async def test_manager_start_slot_name_length(paths, manager_factory, name, new_slot, rejected):
+async def test_manager_start_slot_name_length(
+    paths, manager_factory, *, name, new_slot, existing_kind, expected_error
+):
+    from ductor_bot.cli.claude_slots import disconnect_api_key
+
     manager, record = manager_factory()
     directory = paths.ductor_home / ".cli-auth" / resolve_slot_name(name)
-    if not new_slot:
+    if existing_kind:
         directory.mkdir()
-    if rejected:
-        with pytest.raises(CliLoginError, match=r"^invalid_slot$") as exc:
+    if existing_kind in {"api_key", "api_key_detached"}:
+        (directory / "settings.json").write_text('{"apiKeyHelper": "helper.sh"}')
+    if existing_kind == "api_key_detached":
+        disconnect_api_key(paths.ductor_home, directory.name)
+    if expected_error:
+        before = tree(paths.ductor_home)
+        with pytest.raises(CliLoginError, match=rf"^{expected_error}$") as exc:
             manager.start("claude", OWNER, slot=name, new_slot=new_slot)
         assert exc.value.status == 400
-        assert not directory.exists()
         assert not record.exists()
+        assert not manager._jobs
+        assert tree(paths.ductor_home) == before
         return
     job = manager.start("claude", OWNER, slot=name, new_slot=new_slot)
     assert (await settled(manager, job))["state"] == "succeeded"

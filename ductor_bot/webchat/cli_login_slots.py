@@ -133,11 +133,15 @@ class ClaudeLoginSlots:
     def resolve_oauth_slot(self, name: str | None, *, new_slot: bool = False) -> str:
         """Validate a slot name before reserving a web OAuth login job."""
         slot = resolve_slot_name(name)
-        if new_slot and len(slot) > _MAX_NEW_CLAUDE_SLOT_NAME_LENGTH:
-            raise ValueError("invalid_slot")
         root = os.fspath(host_cli_auth_dir(self._paths.ductor_home))
         candidate = os.path.normpath(os.path.join(root, slot))  # noqa: PTH118 -- explicit CodeQL path normalization
         if not candidate.startswith(root + os.sep):
+            raise ValueError("invalid_slot")
+        if (
+            new_slot
+            and len(slot) > _MAX_NEW_CLAUDE_SLOT_NAME_LENGTH
+            and not os.path.lexists(candidate)
+        ):
             raise ValueError("invalid_slot")
         if slot_kind(Path(candidate)) != "oauth":
             raise ValueError("api_key_slot")

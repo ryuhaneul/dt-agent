@@ -1199,6 +1199,11 @@ login_claude_slot() {
     # $1: slot name (full, e.g. "claude" or "claude-alt")
     local slot="$1"
     ensure_container
+    local dir="${AUTH_DIR_HOST}/${slot}"
+    if [[ ${#slot} -gt 32 && ! -d "$dir" && ! -L "$dir" ]]; then
+        say_err err_slot_too_long
+        return 2
+    fi
     ensure_shared_projects || return 1
     ensure_slot_dir "$slot" || return 1
 
@@ -1259,13 +1264,8 @@ login_claude_dispatch() {
             show_help
             ;;
         *)
-            local slot dir
+            local slot
             slot="$(resolve_claude_slot_name "$1")" || return $?
-            dir="${AUTH_DIR_HOST}/${slot}"
-            if [[ ${#slot} -gt 32 && ! -d "$dir" && ! -L "$dir" ]]; then
-                say_err err_slot_too_long
-                return 2
-            fi
             login_claude_slot "$slot"
             ;;
     esac
