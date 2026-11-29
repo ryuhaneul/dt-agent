@@ -326,8 +326,16 @@ async def test_state_reports_slots_in_priority_order_with_stored_usage(bridge):
                 "usage": {
                     "captured_at": captured,
                     "windows": {
-                        "five_hour": {"utilization": 0.32, "resets_at": now + 3600},
-                        "seven_day": {"utilization": 0.41, "resets_at": now + 86400},
+                        "five_hour": {
+                            "utilization": 0.32,
+                            "resets_at": now + 3600,
+                            "captured_at": captured,
+                        },
+                        "seven_day": {
+                            "utilization": 0.41,
+                            "resets_at": now + 86400,
+                            "captured_at": captured,
+                        },
                     },
                 },
             },
@@ -383,7 +391,7 @@ async def test_state_omits_detached_key_and_missing_usage_windows(bridge):
     (oauth,) = claude["slots"]
     assert oauth["usage"] == {
         "captured_at": 100,
-        "windows": {"seven_day": {"utilization": 0.41, "resets_at": 300}},
+        "windows": {"seven_day": {"utilization": 0.41, "resets_at": 300, "captured_at": 100}},
     }
 
 

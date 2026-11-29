@@ -259,6 +259,36 @@ def test_fable_usage_follows_regular_windows_in_both_chat_views(tmp_path):
     assert lines[start : start + 3] == expected
 
 
+def test_fable_capture_time_in_both_chat_views(tmp_path):
+    config, slots, _ = sample()
+    config.ductor_home = str(tmp_path)
+    name = "claude-main"
+    config.claude_accounts = [name]
+    usage = slots[name]
+    usage.captured_at += 30
+    now = stamp(21, 13, 30)
+    captured = t("usage.captured", time="13:25")
+    title = f"Claude · {name} · {captured}"
+    regular = render_account_usage_lines(usage, config, now=now)[:-1]
+    fable = usage.windows["seven_day"].model_copy()
+    usage.windows["seven_day_overage_included"] = fable
+    windows = [*regular, "Fbl" + regular[-1][3:]]
+
+    for captured_at, usage_tail, account_capture in (
+        (
+            stamp(18, 14, 2),
+            ["Fbl " + t("usage.captured", time="10/18 14:02")],
+            f"{captured} · Fbl 10/18 14:02",
+        ),
+        (usage.captured_at, [], captured),
+        (usage.captured_at - 1, [], captured),
+    ):
+        fable.captured_at = captured_at
+        text, _ = render_usage(config, slots, None, now=now).split("\nCodex", 1)
+        assert text.splitlines()[1:] == [title, *windows, *usage_tail]
+        assert render_account_usage_lines(usage, config, now=now) == [*windows, account_capture]
+
+
 @pytest.mark.parametrize("locale", LANGUAGES)
 def test_usage_omits_slots_that_do_not_fit(tmp_path, locale):
     init(locale)

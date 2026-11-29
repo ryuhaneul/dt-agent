@@ -69,14 +69,14 @@ function cooldownList(slot) {
   return rows.length ? `<ul class="slot-cooldowns">${rows.join('')}</ul>` : '';
 }
 
-function slotStatus(slot) {
+function slotStatus(slot, names = WINDOWS) {
   const keyLabel = slot.kind === 'api_key' ? t('slots.api_key') : '';
   if (slot.state === 'cooldown') {
     return { kind: 'cooldown', label: t('slots.resume_at', { time: formatTime(slot.cooldown_until, true) }), badge: 'warn', keyLabel };
   }
   if (keyLabel) return { kind: 'key', label: keyLabel, badge: 'off' };
   if (slot.state === 'expired') return { kind: 'expired', label: t('slots.expired'), badge: 'down' };
-  if (slot.state === 'ok' && Object.keys(WINDOWS).some(name => slot.usage?.windows?.[name])) {
+  if (slot.state === 'ok' && Object.keys(names).some(name => slot.usage?.windows?.[name])) {
     return { kind: 'ok', label: t('slots.ok'), badge: 'ok' };
   }
   return { kind: 'empty', label: t('slots.no_data'), badge: 'off' };
@@ -169,7 +169,16 @@ function slotRow(slot, windows, status, next, now, order) {
       <span class="slot-reset">${esc(resetText)}</span>
     </div>`;
   }).join('');
-  const captured = slot.usage ? t('slots.captured_at', { time: formatTime(slot.usage.captured_at, true) }) : '';
+  let captured = '';
+  if (slot.usage) {
+    const time = formatTime(slot.usage.captured_at, true);
+    captured = t('slots.captured_at', { time });
+    const fableCapturedAt = slot.usage.windows?.seven_day_overage_included?.captured_at;
+    if (fableCapturedAt != null && fableCapturedAt < slot.usage.captured_at) {
+      const fableTime = formatTime(fableCapturedAt, true);
+      if (fableTime !== time) captured += ` · ${t('slots.seven_day_overage_included')} ${fableTime}`;
+    }
+  }
   const label = status?.keyLabel ? `${status.keyLabel} · ${status.label}` : status?.label;
   const info = `<span class="slot-name">${esc(slot.name)}</span>
     ${next ? `<span class="slot-next-tag">${esc(t('slots.next'))}</span>` : ''}
@@ -360,7 +369,8 @@ export function initSlots(refresh) {
       const order = index < ranked.length
         ? slotOrderControls(slot.name, ranked[index - 1]?.name, ranked[index + 1]?.name, Boolean(orderRequest))
         : '';
-      return slotRow(slot, usageWindows(slot, DETAIL_WINDOWS), status, next, now, order);
+      const detailStatus = status && slotStatus(slot, DETAIL_WINDOWS);
+      return slotRow(slot, usageWindows(slot, DETAIL_WINDOWS), detailStatus, next, now, order);
     }).join('');
     list.scrollTop = scroll;
     const clock = formatTime(updatedAt.getTime() / 1000);

@@ -29,7 +29,8 @@ if TYPE_CHECKING:
     from ductor_bot.cli.codex_usage import CodexUsage
 
 
-_WINDOW_LABELS = {"five_hour": "5h", "seven_day": "7d", "seven_day_overage_included": "Fbl"}
+_FABLE_WINDOW = "seven_day_overage_included"
+_WINDOW_LABELS = {"five_hour": "5h", "seven_day": "7d", _FABLE_WINDOW: "Fbl"}
 
 
 def _half_up(value: Decimal) -> int:
@@ -60,6 +61,16 @@ def _clock(epoch: float, now: float, timezone: ZoneInfo) -> str:
         return value.strftime("%H:%M" if value.date() == today else "%m/%d %H:%M")
     except (ValueError, OverflowError, OSError):
         return "?"
+
+
+def _older_fable_capture(
+    usage: SlotUsage, captured: str, now: float, timezone: ZoneInfo
+) -> str | None:
+    fable = usage.windows.get(_FABLE_WINDOW)
+    if fable is None or fable.captured_at >= usage.captured_at:
+        return None
+    fable_time = _clock(fable.captured_at, now, timezone)
+    return fable_time if fable_time != captured else None
 
 
 def _window_text(
@@ -100,7 +111,11 @@ def render_account_usage_lines(
         for name, label in _WINDOW_LABELS.items()
         if (window := usage.windows.get(name)) is not None
     ]
-    lines.append(t("usage.captured", time=_clock(usage.captured_at, current, timezone)))
+    captured = _clock(usage.captured_at, current, timezone)
+    capture_line = t("usage.captured", time=captured)
+    if (fable_time := _older_fable_capture(usage, captured, current, timezone)) is not None:
+        capture_line += f" · {_WINDOW_LABELS[_FABLE_WINDOW]} {fable_time}"
+    lines.append(capture_line)
     return lines
 
 
@@ -126,14 +141,16 @@ def slot_omission(
 def _claude_slot_lines(
     title: str, usage: SlotUsage | None, now: float, timezone: ZoneInfo
 ) -> list[str]:
-    if usage is not None:
-        limited = usage.windows.get(usage.rate_limit_type or "")
-        if usage.status == "rejected" and limited is not None and now < limited.resets_at:
-            title += " ⛔"
-        title += " · " + t("usage.captured", time=_clock(usage.captured_at, now, timezone))
-    if usage is None or not usage.windows:
+    if usage is None:
         return [title, t("usage.empty")]
-    return [
+    limited = usage.windows.get(usage.rate_limit_type or "")
+    if usage.status == "rejected" and limited is not None and now < limited.resets_at:
+        title += " ⛔"
+    captured = _clock(usage.captured_at, now, timezone)
+    title += " · " + t("usage.captured", time=captured)
+    if not usage.windows:
+        return [title, t("usage.empty")]
+    lines = [
         title,
         *(
             _window_text(label, window.utilization, window.resets_at, now=now, timezone=timezone)
@@ -141,6 +158,9 @@ def _claude_slot_lines(
             if (window := usage.windows.get(key)) is not None
         ),
     ]
+    if (fable_time := _older_fable_capture(usage, captured, now, timezone)) is not None:
+        lines.append(f"{_WINDOW_LABELS[_FABLE_WINDOW]:>3} " + t("usage.captured", time=fable_time))
+    return lines
 
 
 def render_usage(

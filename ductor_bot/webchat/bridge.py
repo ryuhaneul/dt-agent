@@ -160,6 +160,7 @@ def _claude_slot_rows(home: Path, accounts: list[str]) -> list[dict[str, object]
                         window_name: {
                             "utilization": window.utilization,
                             "resets_at": window.resets_at,
+                            "captured_at": window.captured_at,
                         }
                         for window_name, window in usage.windows.items()
                     },
