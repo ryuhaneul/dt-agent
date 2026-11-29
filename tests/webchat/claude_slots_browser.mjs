@@ -1793,6 +1793,94 @@ async function checkFableUsage(browser) {
   }
 }
 
+async function checkFableCaptured(browser) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, timezoneId: 'Asia/Seoul' });
+  try {
+    await page.clock.setFixedTime(new Date(now * 1000));
+    let locale = 'ko';
+    const strings = config.locales.ko;
+    const fableKey = 'seven_day_overage_included';
+    const state = initialState();
+    const primary = state.slots[0];
+    const regularWindows = primary.usage.windows;
+    const captured = primary.usage.captured_at + 30;
+    const older = captured - 3 * 86400;
+    primary.usage.captured_at = captured;
+    await page.routeWebSocket('**/api/ws', () => {});
+    await page.route('**/api/**', route => {
+      const endpoint = new URL(route.request().url()).pathname;
+      const reply = json => route.fulfill({ json });
+      if (endpoint === '/api/i18n') return reply({ lang: locale, strings: config.locales[locale] });
+      if (endpoint === '/api/auth/state') return reply({ authenticated: true, csrf: 'fixture-csrf', bridge_up: true });
+      if (endpoint === '/api/masterkey/status') return reply({ state: 'unconfigured' });
+      if (endpoint === '/api/state') return reply({
+        telegram: { state: 'up' }, bot: { up: true }, outbox: { pending: 0 },
+        web_sessions: 1, version: '9.8.7', claude: state,
+      });
+      return reply({ topics: [], commands: [], items: [], keys: [], files: [] });
+    });
+
+    const chip = page.locator('[data-slot-toggle][data-next]');
+    const popover = page.locator('.slot-popover');
+    const row = popover.locator('.slot-row[data-next]');
+    for (const [fableCaptured, fableOnly] of [
+      [older, false], [captured, false], [captured - 1, false], [captured, true],
+    ]) {
+      const fable = { utilization: 0.04, resets_at: futureCooldown, captured_at: fableCaptured };
+      primary.usage.windows = fableOnly ? { [fableKey]: fable } : { ...regularWindows, [fableKey]: fable };
+      await page.goto(origin);
+      await chip.waitFor();
+      await page.locator('[data-slot-more]').click();
+      await popover.waitFor();
+
+      const time = (seconds, withDay = false) => new Date(seconds * 1000).toLocaleString('ko', {
+        hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Seoul',
+        ...(withDay ? { month: 'numeric', day: 'numeric' } : {}),
+      });
+      const expected = strings['slots.captured_at'].replace('{time}', time(captured))
+        + (fableCaptured === older ? ` · ${strings[`slots.${fableKey}`]} ${time(older, true)}` : '');
+      assert.equal(await row.locator('.slot-captured').textContent(), expected);
+      if (fableCaptured === older) {
+        const overflow = await popover.evaluate(element => [element, element.querySelector('.slot-list')]
+          .some(node => node.scrollWidth > node.clientWidth));
+        assert.equal(overflow, false);
+      }
+      if (fableOnly) {
+        assert.equal(await row.locator('.badge').textContent(), strings['slots.ok']);
+        assert.equal(await row.locator('.badge-ok').count(), 1);
+        assert.equal(await chip.getAttribute('data-status'), 'empty');
+      }
+    }
+
+    locale = 'fr';
+    state.slots = state.slots.slice(0, 1);
+    primary.usage.windows = {
+      ...regularWindows,
+      [fableKey]: { utilization: 0.04, resets_at: futureCooldown, captured_at: older },
+    };
+    await page.setViewportSize({ width: 280, height: 653 });
+    await page.goto(origin);
+    await page.locator('[data-slot-toggle][data-primary]').click();
+    await popover.waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const layout = await popover.evaluate(panel => {
+      const list = panel.querySelector('.slot-list');
+      const captured = panel.querySelector('.slot-captured');
+      const rowRight = captured.closest('.slot-row').getBoundingClientRect().right;
+      const text = document.createRange();
+      text.selectNodeContents(captured);
+      return {
+        overflow: panel.scrollWidth > panel.clientWidth || list.scrollWidth > list.clientWidth,
+        textOutside: [...text.getClientRects()].some(rect => rect.right > rowRight),
+      };
+    });
+    assert.deepEqual(layout, { overflow: false, textOutside: false }, `${locale} 280x653`);
+    console.log('Fable capture times and expanded row status verified.');
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkSlotInteractions(browser) {
   await checkUsageRegressions(browser);
   for (const [width, height, theme] of [
@@ -1806,6 +1894,7 @@ try {
   try {
     await checkNarrowUsageBars(browser);
     await checkFableUsage(browser);
+    await checkFableCaptured(browser);
     const cooldownTransitions = [
       { language: 'de', count: 4 },
       { language: 'de', count: 2 },
