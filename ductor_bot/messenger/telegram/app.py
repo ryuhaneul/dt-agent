@@ -2323,10 +2323,19 @@ class TelegramBot:
         """Poll for restart-requested marker file."""
         paths = self._orch.paths
         marker = paths.ductor_home / "restart-requested"
+        consume_failed = False
         try:
             while True:
                 await asyncio.sleep(2.0)
-                if await asyncio.to_thread(consume_restart_marker, marker_path=marker):
+                try:
+                    consumed = await asyncio.to_thread(consume_restart_marker, marker_path=marker)
+                except Exception:
+                    if not consume_failed:
+                        logger.exception("Failed to consume restart marker")
+                    consume_failed = True
+                    continue
+                consume_failed = False
+                if consumed:
                     logger.info("Restart marker detected, stopping polling")
                     self._exit_code = EXIT_RESTART
                     self._stop_requested = True
