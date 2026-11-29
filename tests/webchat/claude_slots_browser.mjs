@@ -1797,6 +1797,7 @@ async function checkFableCaptured(browser) {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, timezoneId: 'Asia/Seoul' });
   try {
     await page.clock.setFixedTime(new Date(now * 1000));
+    let locale = 'ko';
     const strings = config.locales.ko;
     const fableKey = 'seven_day_overage_included';
     const state = initialState();
@@ -1809,7 +1810,7 @@ async function checkFableCaptured(browser) {
     await page.route('**/api/**', route => {
       const endpoint = new URL(route.request().url()).pathname;
       const reply = json => route.fulfill({ json });
-      if (endpoint === '/api/i18n') return reply({ lang: 'ko', strings });
+      if (endpoint === '/api/i18n') return reply({ lang: locale, strings: config.locales[locale] });
       if (endpoint === '/api/auth/state') return reply({ authenticated: true, csrf: 'fixture-csrf', bridge_up: true });
       if (endpoint === '/api/masterkey/status') return reply({ state: 'unconfigured' });
       if (endpoint === '/api/state') return reply({
@@ -1850,6 +1851,30 @@ async function checkFableCaptured(browser) {
         assert.equal(await chip.getAttribute('data-status'), 'empty');
       }
     }
+
+    locale = 'fr';
+    state.slots = state.slots.slice(0, 1);
+    primary.usage.windows = {
+      ...regularWindows,
+      [fableKey]: { utilization: 0.04, resets_at: futureCooldown, captured_at: older },
+    };
+    await page.setViewportSize({ width: 280, height: 653 });
+    await page.goto(origin);
+    await page.locator('[data-slot-toggle][data-primary]').click();
+    await popover.waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const layout = await popover.evaluate(panel => {
+      const list = panel.querySelector('.slot-list');
+      const captured = panel.querySelector('.slot-captured');
+      const rowRight = captured.closest('.slot-row').getBoundingClientRect().right;
+      const text = document.createRange();
+      text.selectNodeContents(captured);
+      return {
+        overflow: panel.scrollWidth > panel.clientWidth || list.scrollWidth > list.clientWidth,
+        textOutside: [...text.getClientRects()].some(rect => rect.right > rowRight),
+      };
+    });
+    assert.deepEqual(layout, { overflow: false, textOutside: false }, `${locale} 280x653`);
     console.log('Fable capture times and expanded row status verified.');
   } finally {
     await page.close();

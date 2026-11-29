@@ -658,7 +658,7 @@ dialog::backdrop{background:rgba(0,0,0,.45);backdrop-filter:blur(2px)}
 .slot-cooldowns{margin-top:6px;padding:0;list-style:none;font-size:.74rem;line-height:1.5}
 .slot-cooldowns li{overflow-wrap:anywhere}
 .slot-cooldowns li+li{margin-top:3px}
-.slot-captured{margin-top:6px}
+.slot-captured{margin-top:6px;white-space:normal}
 @media(width > 1180px){
   .bar:has(.claude-slots:not([hidden])) > :is(.logo,.stat),
   .slot-chip[data-primary]:not([data-narrow-cooldown]),.slot-chip .slot-label:not(.slot-model-label){flex:none}
