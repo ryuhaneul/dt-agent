@@ -120,6 +120,7 @@ Status values:
 Behavior:
 
 - user-created cap: `MAX_SESSIONS_PER_CHAT = 10`
+- a foreground Named turn saves `idle` when it finishes with the session still open. If the turn ends without a successful response after shutdown begins, it stays `running` for recovery unless the user stopped it before shutdown
 - persisted `running` entries are downgraded to `idle` on load
 - recovered-running sessions are tracked for startup recovery
 - ordinary inter-agent recipient turns and question fallbacks use `interagent_session_name(sender, source_chat_id, source_topic_id)`; source chat/topic changes produce distinct names

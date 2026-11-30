@@ -212,6 +212,23 @@ class NamedSession:
     topic_id: int | None = None
 
 
+@dataclass(eq=False, slots=True)
+class ForegroundTurn:
+    """A foreground turn from its ``mark_running`` to its end (kept in memory only)."""
+
+    session: NamedSession
+    chat_id: int
+    task: asyncio.Task[Any] | None
+    stop_count: int  # the process registry's stop count of the chat when the turn began
+    stopped_by_user: bool = False  # decided once, when the shutdown mark is set
+
+    def stopped(self, stop_count: int) -> bool:
+        """Whether the chat was stopped, or the turn's task cancelled, since the turn began."""
+        return stop_count != self.stop_count or (
+            self.task is not None and self.task.cancelling() > 0
+        )
+
+
 def _session_from_dict(data: dict[str, Any]) -> NamedSession:
     """Reconstruct a NamedSession from a JSON-serialized dict."""
     return NamedSession(
@@ -244,6 +261,7 @@ class NamedSessionRegistry:
         self._lock = asyncio.Lock()
         self._sessions: dict[tuple[int, str], NamedSession] = {}
         self._recovered_running: dict[tuple[int, str], NamedSession] = {}
+        self._foreground_turns: list[ForegroundTurn] = []
         # Hook for sessions that must not be evicted (e.g. with queued inter-agent requests).
         self.is_protected: Callable[[int, str], bool] | None = None
         # A registry of a retired agent generation never writes the file again: the new
@@ -440,6 +458,25 @@ class NamedSessionRegistry:
         if topic_id is not None:
             ns.topic_id = topic_id
         self._persist()
+
+    def begin_foreground_turn(
+        self, session: NamedSession, chat_id: int, stop_count: int
+    ) -> ForegroundTurn:
+        """Track the foreground turn that owns the session's running state."""
+        turn = ForegroundTurn(session, chat_id, asyncio.current_task(), stop_count)
+        self._foreground_turns.append(turn)
+        return turn
+
+    def foreground_turns(self) -> tuple[ForegroundTurn, ...]:
+        """Return a snapshot of active foreground turns."""
+        return tuple(self._foreground_turns)
+
+    def end_foreground_turn(self, turn: ForegroundTurn, *, keep_running: bool) -> None:
+        """Remove the turn and persist its idle state unless it should be recovered."""
+        self._foreground_turns.remove(turn)
+        if not keep_running and turn.session.status == "running":
+            turn.session.status = "idle"
+            self._persist()
 
     def pop_recovered_running(
         self, chat_id: int | None = None, *, transport: str | None = None

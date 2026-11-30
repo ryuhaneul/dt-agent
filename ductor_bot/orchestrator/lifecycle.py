@@ -199,6 +199,9 @@ def begin_shutdown(orch: Orchestrator) -> None:
     """
     tracker = orch._inflight_tracker
     registry = orch._process_registry
+    if not tracker.shutting_down:
+        for turn in orch._named_sessions.foreground_turns():
+            turn.stopped_by_user = turn.stopped(registry.stop_count(turn.chat_id))
     stopped_chats = registry.stopped_chats()
     stopped_topics = registry.stopped_topics()
     tracker.mark_shutting_down(

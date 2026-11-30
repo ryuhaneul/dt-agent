@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import suppress
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -14,6 +15,7 @@ from ductor_bot.config import AgentConfig, MatrixConfig
 from ductor_bot.i18n import t
 from ductor_bot.messenger.matrix.bot import MatrixBot
 from ductor_bot.messenger.matrix.buttons import REACTION_DIGITS, ButtonTracker
+from ductor_bot.orchestrator import flows
 from ductor_bot.orchestrator.registry import OrchestratorResult
 from ductor_bot.session.key import SessionKey
 from tests.orchestrator.conftest import orch, workspace  # noqa: F401
@@ -594,3 +596,73 @@ async def test_stop_during_named_button_preserves_ended(
 
     execute.assert_awaited_once()
     bot._send_rich.assert_awaited_once_with(_ROOM, t("session.ended", name=name))
+
+
+async def test_stop_all_during_named_button_preparation_saves_idle(
+    matrix_bot, named_button, monkeypatch
+):
+    from nio import MatrixRoom
+
+    bot = matrix_bot
+    key, name, data = named_button
+    bot.config.streaming.enabled = False
+    entered = asyncio.Event()
+
+    async def prepare(*_args, **_kwargs):
+        entered.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(flows, "build_append_prompt", prepare)
+    await bot._handle_button_callback(_ROOM, "$buttons", data)
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    (task,) = bot._background_tasks
+    path = bot._orch.paths.named_sessions_path
+    (entry,) = json.loads(path.read_text())["sessions"]
+    assert entry["status"] == "running"
+
+    await bot._on_message(MatrixRoom(_ROOM, _BOT), _text_event("!stop_all", "$stop-all"))
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=2)
+    bot._orch._cli_service.execute.assert_not_awaited()
+    session = bot._orch.named_sessions.get(key.chat_id, name)
+    assert session is not None
+    assert session.status == "idle"
+    (entry,) = json.loads(path.read_text())["sessions"]
+    assert entry["status"] == "idle"
+
+
+async def test_cancelled_named_button_in_auth_preserves_other_turn(
+    matrix_bot, named_button, killed_cli, monkeypatch
+):
+    bot = matrix_bot
+    key, name, data = named_button
+    bot.config.streaming.enabled = False
+    auth_started = asyncio.Event()
+
+    async def auth(*_args):
+        if not auth_started.is_set():
+            auth_started.set()
+            await asyncio.Future()
+
+    monkeypatch.setattr(flows, "_user_auth_warning", auth)
+    await bot._handle_button_callback(_ROOM, "$buttons", data)
+    await asyncio.wait_for(auth_started.wait(), timeout=2)
+    (button,) = bot._background_tasks
+
+    execute, started, exited = killed_cli
+    bot._orch._cli_service.execute.side_effect = execute
+    other = asyncio.create_task(flows.named_session_flow(bot._orch, key, name, "Other turn"))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        button.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(button, timeout=2)
+        session = bot._orch.named_sessions.get(key.chat_id, name)
+        assert session is not None
+        assert session.status == "running"
+        (entry,) = json.loads(bot._orch.paths.named_sessions_path.read_text())["sessions"]
+        assert entry["status"] == "running"
+        assert entry["last_prompt"] == "Other turn"
+    finally:
+        exited.set()
+        await asyncio.wait_for(other, timeout=2)

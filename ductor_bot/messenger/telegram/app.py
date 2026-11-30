@@ -2542,6 +2542,8 @@ class TelegramBot:
 
         ``/restart``, a termination signal and the supervisor's stops all come through here.
         """
+        from ductor_bot.orchestrator.lifecycle import begin_shutdown
+
         budget = budget or ShutdownBudget()
         self._stop_requested = True  # no update starts a new turn from here on
         if self._webchat_active:
@@ -2552,6 +2554,8 @@ class TelegramBot:
         await _cancel_task(self._group_audit_task)
 
         await self._stop_polling_owned(budget)
+        if self._orchestrator:
+            begin_shutdown(self._orchestrator)
         if self._webchat_active:
             await wait_capped(self._webchat_stop(), budget.remaining(), label="webchat bridge")
         if self._chat_log_runtime is not None:

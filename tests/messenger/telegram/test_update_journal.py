@@ -913,7 +913,9 @@ class _StoppingOrchestrator:
     def __init__(self, home: Path) -> None:
         from ductor_bot.cli.process_registry import ProcessRegistry
         from ductor_bot.infra.inflight import InflightTracker
+        from ductor_bot.session.named import NamedSessionRegistry
 
+        self._named_sessions = NamedSessionRegistry(home / "named_sessions.json")
         self._inflight_tracker = InflightTracker(home / "inflight_turns.json")
         self._process_registry = ProcessRegistry()
         self.paths = SimpleNamespace(ductor_home=home)

@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from aiogram import Dispatcher
 
+from ductor_bot.infra.inflight import InflightTracker
 from ductor_bot.infra.shutdown_budget import ShutdownBudget
 from ductor_bot.messenger.telegram import app as tg_app
 from ductor_bot.messenger.telegram.message_dispatch import (
@@ -57,10 +58,11 @@ class _Recorder:
         self.events = events
         self.paths = SimpleNamespace(ductor_home=Path("unused"))
         # what lifecycle.begin_shutdown reads: no active turn, nothing stopped by the user
-        self._inflight_tracker = SimpleNamespace(
-            active_scopes=lambda: (), mark_shutting_down=lambda _stopped: None
+        self._inflight_tracker = InflightTracker(self.paths.ductor_home / "inflight_turns.json")
+        self._named_sessions = SimpleNamespace(foreground_turns=tuple)
+        self._process_registry = SimpleNamespace(
+            stopped_chats=set, stopped_topics=set, stop_count=lambda _chat: 0
         )
-        self._process_registry = SimpleNamespace(stopped_chats=set, stopped_topics=set)
         self.state: dict[str, object] = {}
         self.killed = asyncio.Event()
         self.bot: tg_app.TelegramBot | None = None
@@ -206,6 +208,22 @@ async def test_shutdown_without_a_started_bot_still_closes_the_session(make_bot)
 
     assert events == ["hook", "kill"]
     assert bot._bot.session._session is None or bot._bot.session._session.closed
+
+
+async def test_shutdown_marks_before_stopping_webchat(make_bot, monkeypatch) -> None:
+    bot = make_bot()
+    orch = _Recorder([])
+    bot._orchestrator = orch  # type: ignore[assignment]
+    bot._webchat_active = True
+    marks: list[bool] = []
+
+    async def stop_webchat() -> None:
+        marks.append(orch._inflight_tracker.shutting_down)
+
+    monkeypatch.setattr(bot, "_webchat_stop", stop_webchat)
+    assert not orch._inflight_tracker.shutting_down
+    await asyncio.wait_for(bot.shutdown(), 5)
+    assert marks == [True]
 
 
 # -- a running CLI turn is not waited for ----------------------------------------------------

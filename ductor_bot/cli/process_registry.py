@@ -51,6 +51,7 @@ class ProcessRegistry:
         self._aborted_topics: set[tuple[int, int | None]] = set()
         self._aborted_labels: set[tuple[int, str]] = set()
         self._interrupted: set[int] = set()
+        self._chat_stops: dict[int, int] = {}
         # (chat, label) of runs the stale cleanup killed, until the service reads the mark.
         self._stale_killed: set[tuple[int, str]] = set()
         # MED #9: serialize bulk kill operations (kill_for_task / kill_stale /
@@ -114,6 +115,7 @@ class ProcessRegistry:
     async def kill_all(self, chat_id: int, budget: ShutdownBudget | None = None) -> int:
         """Kill every active process for *chat_id*. Returns count killed."""
         self._aborted.add(chat_id)
+        self._chat_stops[chat_id] = self.stop_count(chat_id) + 1
         entries = self._processes.pop(chat_id, [])
         if not entries:
             return 0
@@ -182,6 +184,10 @@ class ProcessRegistry:
         """Clear the interrupt flag for *chat_id*."""
         self._interrupted.discard(chat_id)
 
+    def stop_count(self, chat_id: int) -> int:
+        """Return the number of chat-wide stops since startup."""
+        return self._chat_stops.get(chat_id, 0)
+
     def stopped_chats(self) -> frozenset[int]:
         """Chats with a chat-wide stop mark (``/stop`` of the whole chat, interrupt)."""
         return frozenset(self._aborted | self._interrupted)
@@ -247,6 +253,7 @@ class ProcessRegistry:
         if not entries:
             return 0
         self._interrupted.add(chat_id)
+        self._chat_stops[chat_id] = self.stop_count(chat_id) + 1
         count = 0
         for tracked in entries:
             if tracked.process.returncode is not None:
