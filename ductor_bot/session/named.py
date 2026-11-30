@@ -481,7 +481,8 @@ class NamedSessionRegistry:
         """Record which foreground turns the user had already stopped; only the first call does."""
         if self._shutdown_began:
             return
-        for turn in self._foreground_turns:
+        # The event loop can remove a turn while a restart worker records stops.
+        for turn in tuple(self._foreground_turns):
             turn.stopped_by_user = turn.stopped(stop_count(turn.chat_id))
         self._shutdown_began = True
 
