@@ -1008,7 +1008,7 @@ def _end_named_turn(orch: Orchestrator, turn: ForegroundTurn) -> None:
     keep = orch._inflight_tracker.shutting_down and not turn.stopped_by_user
     try:
         orch._named_sessions.end_foreground_turn(turn, keep_running=keep)
-    except OSError:
+    except Exception:
         logger.warning(
             "Named session end state not saved name=%s", turn.session.name, exc_info=True
         )

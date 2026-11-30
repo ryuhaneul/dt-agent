@@ -221,6 +221,7 @@ class ForegroundTurn:
     task: asyncio.Task[Any] | None
     stop_count: int  # the process registry's stop count of the chat when the turn began
     stopped_by_user: bool = False  # decided once, when the shutdown mark is set
+    superseded: bool = False  # a later foreground turn marked the same session running
 
     def stopped(self, stop_count: int) -> bool:
         """Whether the chat was stopped, or the turn's task cancelled, since the turn began."""
@@ -463,6 +464,9 @@ class NamedSessionRegistry:
         self, session: NamedSession, chat_id: int, stop_count: int
     ) -> ForegroundTurn:
         """Track the foreground turn that owns the session's running state."""
+        for other in self._foreground_turns:
+            if other.session is session:
+                other.superseded = True
         turn = ForegroundTurn(session, chat_id, asyncio.current_task(), stop_count)
         self._foreground_turns.append(turn)
         return turn
@@ -474,7 +478,7 @@ class NamedSessionRegistry:
     def end_foreground_turn(self, turn: ForegroundTurn, *, keep_running: bool) -> None:
         """Remove the turn and persist its idle state unless it should be recovered."""
         self._foreground_turns.remove(turn)
-        if not keep_running and turn.session.status == "running":
+        if not keep_running and not turn.superseded and turn.session.status == "running":
             turn.session.status = "idle"
             self._persist()
 

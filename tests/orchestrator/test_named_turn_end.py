@@ -85,22 +85,32 @@ def cli(orch, monkeypatch):
 )
 async def start_turn(request, orch, session, monkeypatch):
     monkeypatch.setattr(flows, "_user_auth_warning", AsyncMock(return_value=None))
-    task = None
+    tasks = []
 
-    async def start(entered):
-        nonlocal task
-        task = asyncio.create_task(request.param(orch, KEY, session.name, PROMPT))
+    async def start(entered, *, key=KEY, prompt=PROMPT):
+        task = asyncio.create_task(request.param(orch, key, session.name, prompt))
+        tasks.append(task)
         await asyncio.wait_for(entered.wait(), 5)
         return task
 
     yield start
-    if task is not None:
+    for task in tasks:
         if not task.done():
             task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def _assert_end_state(orch, session, *, memory, saved, recoveries, prompt=PROMPT):
+def _assert_end_state(
+    orch,
+    session,
+    *,
+    memory,
+    saved,
+    recoveries,
+    prompt=PROMPT,
+    message_count=3,
+    session_id="previous-id",
+):
     path = orch.paths.named_sessions_path
     entries = {entry["name"]: entry for entry in json.loads(path.read_text())["sessions"]}
     reloaded = NamedSessionRegistry(path)
@@ -114,12 +124,12 @@ def _assert_end_state(orch, session, *, memory, saved, recoveries, prompt=PROMPT
         entries.get(session.name, {}).get("status"),
         sum(action.kind == "named_session" for action in actions),
     ) == (memory, saved, recoveries)
-    assert (session.message_count, session.session_id) == (3, "previous-id")
+    assert (session.message_count, session.session_id) == (message_count, session_id)
     if saved is None:
         assert session.name not in entries
     else:
         entry = entries[session.name]
-        assert (entry["message_count"], entry["session_id"]) == (3, "previous-id")
+        assert (entry["message_count"], entry["session_id"]) == (message_count, session_id)
         assert entry["last_prompt"] == session.last_prompt == prompt
 
 
@@ -306,15 +316,57 @@ async def test_replaced_during_auth(orch, session, cli, start_turn, monkeypatch)
     assert replacement.prompt_preview == "Original prompt"
 
 
+async def test_superseded_turn_preserves_newer_turn_recovery(orch, session, cli, start_turn):
+    older = await start_turn(cli.started)
+    orch.named_sessions.update_after_response(KEY.chat_id, session.name, "late-id")
+
+    newer_cli = GatedCli(orch._process_registry)
+    orch._cli_service.execute.side_effect = newer_cli.execute
+    orch._cli_service.execute_streaming.side_effect = newer_cli.execute
+    prompt = "Continue in the other topic"
+    newer = await start_turn(
+        newer_cli.started, key=SessionKey.telegram(KEY.chat_id, 3), prompt=prompt
+    )
+
+    cli.release.set()
+    assert ERROR in (await older).text
+    assert not newer.done()
+    _assert_end_state(
+        orch,
+        session,
+        memory="running",
+        saved="running",
+        recoveries=1,
+        prompt=prompt,
+        message_count=4,
+        session_id="late-id",
+    )
+
+    begin_shutdown(orch)
+    newer_cli.release.set()
+    assert ERROR in (await newer).text
+    _assert_end_state(
+        orch,
+        session,
+        memory="running",
+        saved="running",
+        recoveries=1,
+        prompt=prompt,
+        message_count=4,
+        session_id="late-id",
+    )
+
+
+@pytest.mark.parametrize("save_error", [OSError, ValueError], ids=["os-error", "value-error"])
 @pytest.mark.parametrize("ending", ["response", "cancel"])
 async def test_end_save_failure_preserves_original_outcome(
-    orch, session, cli, start_turn, monkeypatch, *, caplog, ending
+    orch, session, cli, start_turn, monkeypatch, *, caplog, ending, save_error
 ):
     task = await start_turn(cli.started)
 
     def fail_save(*_args):
-        msg = "Disk full"
-        raise OSError(msg)
+        msg = "Could not save the Named session"
+        raise save_error(msg)
 
     monkeypatch.setattr("ductor_bot.session.named.atomic_json_save", fail_save)
     if ending == "cancel":
