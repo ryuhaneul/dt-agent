@@ -1005,7 +1005,7 @@ async def named_session_flow(
 
 def _end_named_turn(orch: Orchestrator, turn: ForegroundTurn) -> None:
     """End a foreground Named turn; one cut short once the shutdown began stays ``running``."""
-    keep = orch._inflight_tracker.shutting_down and not turn.stopped_by_user
+    keep = orch._named_sessions.shutdown_began and not turn.stopped_by_user
     try:
         orch._named_sessions.end_foreground_turn(turn, keep_running=keep)
     except Exception:

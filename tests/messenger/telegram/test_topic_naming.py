@@ -17,12 +17,12 @@ from ductor_bot.cli.types import CLIResponse
 from ductor_bot.config import AgentConfig
 from ductor_bot.config_reload import ConfigReloader, classify_changes, diff_configs
 from ductor_bot.infra import input_context as ic
-from ductor_bot.infra.inflight import InflightTracker
 from ductor_bot.messenger.telegram import topic_naming
 from ductor_bot.messenger.telegram.middleware import AuthMiddleware
 from ductor_bot.messenger.telegram.topic_naming import clean_topic_title
 from ductor_bot.multiagent.delegation import safe_preview
 from ductor_bot.orchestrator.registry import OrchestratorResult
+from ductor_bot.session.named import NamedSessionRegistry
 from tests.messenger.telegram.test_app import _make_tg_bot
 from tests.orchestrator.test_received_inputs import clock as clock
 
@@ -59,11 +59,8 @@ def wired(tmp_path, monkeypatch):
         paths=SimpleNamespace(ductor_home=tmp_path, workspace=tmp_path),
         _agent_name="main",
         _sessions=SimpleNamespace(get_active=AsyncMock(return_value=session)),
-        _inflight_tracker=InflightTracker(tmp_path / "inflight_turns.json"),
-        _named_sessions=SimpleNamespace(foreground_turns=tuple),
-        _process_registry=Mock(
-            stopped_chats=frozenset, stopped_topics=frozenset, stop_count=Mock(return_value=0)
-        ),
+        _named_sessions=NamedSessionRegistry(tmp_path / "named_sessions.json"),
+        _process_registry=Mock(stop_count=Mock(return_value=0)),
         handle_message=AsyncMock(return_value=OrchestratorResult(text="첫 답변 요약")),
         run_pre_shutdown_hooks=AsyncMock(),
     )

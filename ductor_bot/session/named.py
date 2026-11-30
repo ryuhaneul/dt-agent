@@ -220,7 +220,7 @@ class ForegroundTurn:
     chat_id: int
     task: asyncio.Task[Any] | None
     stop_count: int  # the process registry's stop count of the chat when the turn began
-    stopped_by_user: bool = False  # decided once, when the shutdown mark is set
+    stopped_by_user: bool = False  # decided once, when Named shutdown begins
     superseded: bool = False  # a later foreground turn marked the same session running
 
     def stopped(self, stop_count: int) -> bool:
@@ -263,6 +263,7 @@ class NamedSessionRegistry:
         self._sessions: dict[tuple[int, str], NamedSession] = {}
         self._recovered_running: dict[tuple[int, str], NamedSession] = {}
         self._foreground_turns: list[ForegroundTurn] = []
+        self._shutdown_began = False
         # Hook for sessions that must not be evicted (e.g. with queued inter-agent requests).
         self.is_protected: Callable[[int, str], bool] | None = None
         # A registry of a retired agent generation never writes the file again: the new
@@ -471,9 +472,18 @@ class NamedSessionRegistry:
         self._foreground_turns.append(turn)
         return turn
 
-    def foreground_turns(self) -> tuple[ForegroundTurn, ...]:
-        """Return a snapshot of active foreground turns."""
-        return tuple(self._foreground_turns)
+    @property
+    def shutdown_began(self) -> bool:
+        """Whether shutdown has begun for foreground Named turns."""
+        return self._shutdown_began
+
+    def begin_shutdown(self, stop_count: Callable[[int], int]) -> None:
+        """Record which foreground turns the user had already stopped; only the first call does."""
+        if self._shutdown_began:
+            return
+        for turn in self._foreground_turns:
+            turn.stopped_by_user = turn.stopped(stop_count(turn.chat_id))
+        self._shutdown_began = True
 
     def end_foreground_turn(self, turn: ForegroundTurn, *, keep_running: bool) -> None:
         """Remove the turn and persist its idle state unless it should be recovered."""

@@ -211,6 +211,38 @@ async def test_end_session(orch, session, cli, start_turn, shutdown_started):
     _assert_end_state(orch, session, memory="ended", saved=None, recoveries=0)
 
 
+async def test_named_shutdown_alone_preserves_cancelled_turn(orch, session, cli, start_turn):
+    from ductor_bot.orchestrator.lifecycle import begin_named_shutdown
+
+    task = await start_turn(cli.started)
+    begin_named_shutdown(orch)
+    assert not orch.inflight_tracker.shutting_down
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    _assert_end_state(orch, session, memory="running", saved="running", recoveries=1)
+
+
+async def test_shutdown_marks_named_turns_before_reading_inflight_scopes(
+    orch, cli, start_turn, monkeypatch
+):
+    task = await start_turn(cli.started)
+    marks = []
+    active_scopes = orch.inflight_tracker.active_scopes
+
+    def observe_scopes():
+        marks.append(getattr(orch.named_sessions, "shutdown_began", False))
+        return active_scopes()
+
+    monkeypatch.setattr(orch.inflight_tracker, "active_scopes", observe_scopes)
+    begin_shutdown(orch)
+    cli.release.set()
+    await task
+
+    assert marks == [True]
+
+
 async def test_shutdown_kill_survives_second_mark_and_later_save(orch, session, cli, start_turn):
     task = await start_turn(cli.started)
     begin_shutdown(orch)

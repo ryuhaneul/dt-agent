@@ -32,6 +32,7 @@ from ductor_bot.orchestrator.core import Orchestrator
 from ductor_bot.orchestrator.registry import OrchestratorResult
 from ductor_bot.session.key import SessionKey
 from ductor_bot.session.manager import SessionManager
+from ductor_bot.session.named import NamedSessionRegistry
 from ductor_bot.workspace.paths import DuctorPaths
 
 
@@ -335,8 +336,7 @@ async def test_shutdown_bridge_before_runtime_and_orchestrator(make_bot, tmp_pat
     bot._webchat_bridge_stop = bridge
     bot._chat_log_runtime = SimpleNamespace(stop=stop_runtime)
     bot._orchestrator = SimpleNamespace(
-        _inflight_tracker=InflightTracker(tmp_path / "inflight_turns.json"),
-        _named_sessions=SimpleNamespace(foreground_turns=tuple),
+        _named_sessions=NamedSessionRegistry(tmp_path / "named_sessions.json"),
         _process_registry=ProcessRegistry(),
         run_pre_shutdown_hooks=AsyncMock(),
         shutdown=stop_orch,
