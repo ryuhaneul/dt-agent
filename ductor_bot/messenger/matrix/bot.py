@@ -1070,21 +1070,14 @@ class MatrixBot:
         if not orch:
             return
 
-        try:
-            if self._config.streaming.enabled:
-                from ductor_bot.orchestrator.flows import named_session_streaming
+        if self._config.streaming.enabled:
+            from ductor_bot.orchestrator.flows import named_session_streaming
 
-                result = await named_session_streaming(orch, key, session_name, label)
-            else:
-                from ductor_bot.orchestrator.flows import named_session_flow
+            result = await named_session_streaming(orch, key, session_name, label)
+        else:
+            from ductor_bot.orchestrator.flows import named_session_flow
 
-                result = await named_session_flow(orch, key, session_name, label)
-        except asyncio.CancelledError:
-            # Cancellation can bypass the flow's in-memory abort cleanup.
-            session = orch.named_sessions.get(key.chat_id, session_name)
-            if session is not None and session.status == "running":
-                session.status = "idle"
-            raise
+            result = await named_session_flow(orch, key, session_name, label)
 
         if result.text:
             await self._send_rich(room_id, result.text)

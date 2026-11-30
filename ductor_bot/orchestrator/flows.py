@@ -47,6 +47,7 @@ from ductor_bot.workspace.loader import (
 if TYPE_CHECKING:
     from ductor_bot.config import AutocompactValue
     from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.session.named import ForegroundTurn
 
 logger = logging.getLogger(__name__)
 
@@ -1002,6 +1003,17 @@ async def named_session_flow(
     )
 
 
+def _end_named_turn(orch: Orchestrator, turn: ForegroundTurn) -> None:
+    """End a foreground Named turn; one cut short once the shutdown began stays ``running``."""
+    keep = orch._named_sessions.shutdown_began and not turn.stopped_by_user
+    try:
+        orch._named_sessions.end_foreground_turn(turn, keep_running=keep)
+    except Exception:
+        logger.warning(
+            "Named session end state not saved name=%s", turn.session.name, exc_info=True
+        )
+
+
 async def _named_flow_turn(
     orch: Orchestrator,
     key: SessionKey,
@@ -1017,6 +1029,9 @@ async def _named_flow_turn(
     if auth_warning is not None:
         return auth_warning
 
+    if orch._named_sessions.get(key.chat_id, session_name) is not ns:
+        return OrchestratorResult(text=t("session.ended", name=session_name))
+
     if reject_if_running:
         current = orch._named_sessions.get(key.chat_id, session_name)
         if current is not None and current.status == "running":
@@ -1030,57 +1045,61 @@ async def _named_flow_turn(
         transport=key.transport,
         topic_id=key.topic_id,
     )
-    append_prompt, snapshot_off = await build_append_prompt(
-        orch, provider=ns.provider, is_new=not ns.session_id, include_mainmemory_policy=False
+    turn = orch._named_sessions.begin_foreground_turn(
+        ns, key.chat_id, orch._process_registry.stop_count(key.chat_id)
     )
-    setup_hint = await persona_setup_suffix(
-        orch._config,
-        orch.paths,
-        message_count=ns.message_count,
-        is_new_session=not ns.session_id,
-        chat_id=key.chat_id,
-    )
-    request = AgentRequest(
-        prompt=f"{text}\n\n{setup_hint}" if setup_hint else text,
-        queue_context=current_queue_context(orch._config.user_timezone),
-        received_context=current_input_context(orch._config.user_timezone),
-        append_system_prompt=append_prompt,
-        claude_snapshot_off=snapshot_off,
-        model_override=ns.model,
-        provider_override=ns.provider,
-        effort_override=ns.reasoning_effort or None,
-        autocompact=await _topic_autocompact(orch, key),
-        chat_id=key.chat_id,
-        topic_id=key.topic_id,
-        transport=key.transport,
-        process_label=f"ns:{session_name}",
-        session_kind="named",
-        session_name=session_name,
-        resume_session=ns.session_id or None,
-        timeout_seconds=resolve_timeout(orch._config, "normal"),
-        timeout_controller=_make_timeout_controller(orch, "normal"),
-    )
-    response = await orch._cli_service.execute(request)
-
-    _reg = orch._process_registry
-    if (
-        _reg.was_aborted(key.chat_id)
-        or _reg.was_aborted_topic(key.chat_id, key.topic_id)
-        or _reg.was_interrupted(key.chat_id)
-    ):
-        _reg.clear_interrupt(key.chat_id)
-        if ns.status != "ended":
-            ns.status = "idle"
-        return OrchestratorResult(text="")
-    if response.is_error:
-        if ns.status != "ended":
-            ns.status = "idle"
-        return OrchestratorResult(
-            text=f"{tag}{t('error.generic', detail=show_cli_error(response.result[:500]))}"
+    try:
+        append_prompt, snapshot_off = await build_append_prompt(
+            orch, provider=ns.provider, is_new=not ns.session_id, include_mainmemory_policy=False
         )
+        setup_hint = await persona_setup_suffix(
+            orch._config,
+            orch.paths,
+            message_count=ns.message_count,
+            is_new_session=not ns.session_id,
+            chat_id=key.chat_id,
+        )
+        request = AgentRequest(
+            prompt=f"{text}\n\n{setup_hint}" if setup_hint else text,
+            queue_context=current_queue_context(orch._config.user_timezone),
+            received_context=current_input_context(orch._config.user_timezone),
+            append_system_prompt=append_prompt,
+            claude_snapshot_off=snapshot_off,
+            model_override=ns.model,
+            provider_override=ns.provider,
+            effort_override=ns.reasoning_effort or None,
+            autocompact=await _topic_autocompact(orch, key),
+            chat_id=key.chat_id,
+            topic_id=key.topic_id,
+            transport=key.transport,
+            process_label=f"ns:{session_name}",
+            session_kind="named",
+            session_name=session_name,
+            resume_session=ns.session_id or None,
+            timeout_seconds=resolve_timeout(orch._config, "normal"),
+            timeout_controller=_make_timeout_controller(orch, "normal"),
+        )
+        response = await orch._cli_service.execute(request)
 
-    orch._named_sessions.update_after_response(key.chat_id, session_name, response.session_id or "")
-    return OrchestratorResult(text=f"{tag}{response.result}")
+        _reg = orch._process_registry
+        if (
+            _reg.was_aborted(key.chat_id)
+            or _reg.was_aborted_topic(key.chat_id, key.topic_id)
+            or _reg.was_interrupted(key.chat_id)
+        ):
+            _reg.clear_interrupt(key.chat_id)
+            return OrchestratorResult(text="")
+        if response.is_error:
+            return OrchestratorResult(
+                text=f"{tag}{t('error.generic', detail=show_cli_error(response.result[:500]))}"
+            )
+
+        orch._named_sessions.update_after_response(
+            key.chat_id, session_name, response.session_id or ""
+        )
+        return OrchestratorResult(text=f"{tag}{response.result}")
+    finally:
+        _end_named_turn(orch, turn)
 
 
 async def named_session_streaming(  # noqa: PLR0913
@@ -1109,7 +1128,7 @@ async def named_session_streaming(  # noqa: PLR0913
     )
 
 
-async def _named_streaming_turn(  # noqa: PLR0913, C901
+async def _named_streaming_turn(  # noqa: PLR0913
     orch: Orchestrator,
     key: SessionKey,
     session_name: str,
@@ -1126,6 +1145,9 @@ async def _named_streaming_turn(  # noqa: PLR0913, C901
     if auth_warning is not None:
         return auth_warning
 
+    if orch._named_sessions.get(key.chat_id, session_name) is not ns:
+        return OrchestratorResult(text=t("session.ended", name=session_name))
+
     if reject_if_running:
         current = orch._named_sessions.get(key.chat_id, session_name)
         if current is not None and current.status == "running":
@@ -1141,76 +1163,80 @@ async def _named_streaming_turn(  # noqa: PLR0913, C901
         transport=None if transport_override else key.transport,
         topic_id=key.topic_id,
     )
-    append_prompt, snapshot_off = await build_append_prompt(
-        orch, provider=ns.provider, is_new=not ns.session_id, include_mainmemory_policy=False
+    turn = orch._named_sessions.begin_foreground_turn(
+        ns, key.chat_id, orch._process_registry.stop_count(key.chat_id)
     )
-    setup_hint = await persona_setup_suffix(
-        orch._config,
-        orch.paths,
-        message_count=ns.message_count,
-        is_new_session=not ns.session_id,
-        chat_id=key.chat_id,
-    )
-    request = AgentRequest(
-        prompt=f"{text}\n\n{setup_hint}" if setup_hint else text,
-        queue_context=current_queue_context(orch._config.user_timezone),
-        received_context=current_input_context(orch._config.user_timezone),
-        append_system_prompt=append_prompt,
-        claude_snapshot_off=snapshot_off,
-        model_override=ns.model,
-        provider_override=ns.provider,
-        effort_override=ns.reasoning_effort or None,
-        autocompact=await _topic_autocompact(orch, key),
-        chat_id=key.chat_id,
-        topic_id=key.topic_id,
-        transport=transport_override or key.transport,
-        include_partial_messages=cb.include_partial_messages,
-        process_label=f"ns:{session_name}",
-        session_kind="named",
-        session_name=session_name,
-        resume_session=ns.session_id or None,
-        timeout_seconds=resolve_timeout(orch._config, "normal"),
-        timeout_controller=_make_timeout_controller(orch, "normal"),
-    )
-
-    tag_sent = False
-
-    async def _tagged_text_delta(chunk: str) -> None:
-        nonlocal tag_sent
-        if cb.on_text_delta is not None:
-            if not tag_sent:
-                await cb.on_text_delta(tag)
-                tag_sent = True
-            await cb.on_text_delta(chunk)
-
-    response = await orch._cli_service.execute_streaming(
-        request,
-        on_text_delta=_tagged_text_delta,
-        on_thinking_delta=cb.on_thinking_delta,
-        on_tool_activity=cb.on_tool_activity,
-        on_system_status=cb.on_system_status,
-        on_reasoning_delta=cb.on_reasoning_delta,
-    )
-
-    _reg2 = orch._process_registry
-    if (
-        _reg2.was_aborted(key.chat_id)
-        or _reg2.was_aborted_topic(key.chat_id, key.topic_id)
-        or _reg2.was_interrupted(key.chat_id)
-    ):
-        _reg2.clear_interrupt(key.chat_id)
-        if ns.status != "ended":
-            ns.status = "idle"
-        return OrchestratorResult(text="")
-    if response.is_error:
-        if ns.status != "ended":
-            ns.status = "idle"
-        return OrchestratorResult(
-            text=f"{tag}{t('error.generic', detail=show_cli_error(response.result[:500]))}"
+    try:
+        append_prompt, snapshot_off = await build_append_prompt(
+            orch, provider=ns.provider, is_new=not ns.session_id, include_mainmemory_policy=False
+        )
+        setup_hint = await persona_setup_suffix(
+            orch._config,
+            orch.paths,
+            message_count=ns.message_count,
+            is_new_session=not ns.session_id,
+            chat_id=key.chat_id,
+        )
+        request = AgentRequest(
+            prompt=f"{text}\n\n{setup_hint}" if setup_hint else text,
+            queue_context=current_queue_context(orch._config.user_timezone),
+            received_context=current_input_context(orch._config.user_timezone),
+            append_system_prompt=append_prompt,
+            claude_snapshot_off=snapshot_off,
+            model_override=ns.model,
+            provider_override=ns.provider,
+            effort_override=ns.reasoning_effort or None,
+            autocompact=await _topic_autocompact(orch, key),
+            chat_id=key.chat_id,
+            topic_id=key.topic_id,
+            transport=transport_override or key.transport,
+            include_partial_messages=cb.include_partial_messages,
+            process_label=f"ns:{session_name}",
+            session_kind="named",
+            session_name=session_name,
+            resume_session=ns.session_id or None,
+            timeout_seconds=resolve_timeout(orch._config, "normal"),
+            timeout_controller=_make_timeout_controller(orch, "normal"),
         )
 
-    orch._named_sessions.update_after_response(key.chat_id, session_name, response.session_id or "")
-    return OrchestratorResult(text=f"{tag}{response.result}")
+        tag_sent = False
+
+        async def _tagged_text_delta(chunk: str) -> None:
+            nonlocal tag_sent
+            if cb.on_text_delta is not None:
+                if not tag_sent:
+                    await cb.on_text_delta(tag)
+                    tag_sent = True
+                await cb.on_text_delta(chunk)
+
+        response = await orch._cli_service.execute_streaming(
+            request,
+            on_text_delta=_tagged_text_delta,
+            on_thinking_delta=cb.on_thinking_delta,
+            on_tool_activity=cb.on_tool_activity,
+            on_system_status=cb.on_system_status,
+            on_reasoning_delta=cb.on_reasoning_delta,
+        )
+
+        _reg2 = orch._process_registry
+        if (
+            _reg2.was_aborted(key.chat_id)
+            or _reg2.was_aborted_topic(key.chat_id, key.topic_id)
+            or _reg2.was_interrupted(key.chat_id)
+        ):
+            _reg2.clear_interrupt(key.chat_id)
+            return OrchestratorResult(text="")
+        if response.is_error:
+            return OrchestratorResult(
+                text=f"{tag}{t('error.generic', detail=show_cli_error(response.result[:500]))}"
+            )
+
+        orch._named_sessions.update_after_response(
+            key.chat_id, session_name, response.session_id or ""
+        )
+        return OrchestratorResult(text=f"{tag}{response.result}")
+    finally:
+        _end_named_turn(orch, turn)
 
 
 # ---------------------------------------------------------------------------

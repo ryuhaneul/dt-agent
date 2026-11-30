@@ -191,12 +191,18 @@ async def start_api_server(
     orch._api_stop = server.stop
 
 
+def begin_named_shutdown(orch: Orchestrator) -> None:
+    """Mark the shutdown start for foreground Named turns only; the first call wins."""
+    orch._named_sessions.begin_shutdown(orch._process_registry.stop_count)
+
+
 def begin_shutdown(orch: Orchestrator) -> None:
     """Mark the shutdown start; must run before any task cancel or CLI kill.
 
     A foreground turn cut off by the shutdown keeps its in-flight record (so the next start
     can tell the user) — unless the user had stopped it themselves before this point.
     """
+    begin_named_shutdown(orch)
     tracker = orch._inflight_tracker
     registry = orch._process_registry
     stopped_chats = registry.stopped_chats()

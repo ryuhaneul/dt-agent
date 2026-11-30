@@ -15,6 +15,25 @@ def _make_registry(tmp_path: Path) -> NamedSessionRegistry:
     return NamedSessionRegistry(tmp_path / "named_sessions.json")
 
 
+async def test_shutdown_records_stopped_turn_when_previous_turn_ends(tmp_path: Path) -> None:
+    reg = _make_registry(tmp_path)
+    first = reg.create(chat_id=1, provider="claude", model="opus", prompt_preview="first")
+    second = reg.create(chat_id=2, provider="claude", model="opus", prompt_preview="second")
+    first_turn = reg.begin_foreground_turn(first, first.chat_id, stop_count=0)
+    second_turn = reg.begin_foreground_turn(second, second.chat_id, stop_count=0)
+
+    def stop_count(chat_id: int) -> int:
+        if chat_id == first.chat_id:
+            reg.end_foreground_turn(first_turn, keep_running=False)
+            return 0
+        return 1
+
+    reg.begin_shutdown(stop_count)
+
+    assert reg.shutdown_began
+    assert second_turn.stopped_by_user
+
+
 class TestLastPrompt:
     def test_created_session_has_empty_last_prompt(self, tmp_path: Path) -> None:
         reg = _make_registry(tmp_path)

@@ -656,3 +656,27 @@ async def test_registry_counts_each_pending_termination(
             if not task.done():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def test_stop_count_tracks_only_chat_wide_stop_marks() -> None:
+    registry = ProcessRegistry()
+    assert registry.stop_count(1) == 0
+    assert registry.interrupt_all(1) == 0
+    assert registry.stop_count(1) == 0
+    assert await registry.kill_all(1) == 0
+    registry.clear_abort(1)
+    assert registry.stop_count(1) == 1
+
+    registry.register(1, _mock_process(pid=10), "main", topic_id=7)
+    with patch("ductor_bot.cli.process_registry.interrupt_process") as interrupt:
+        assert registry.interrupt_all(1) == 1
+    interrupt.assert_called_once_with(10)
+    registry.clear_interrupt(1)
+    assert registry.stop_count(1) == 2
+    assert registry.stop_count(2) == 0
+
+    registry.register(1, _mock_process(pid=11), "other", topic_id=8)
+    with patch("ductor_bot.cli.process_registry._kill_processes", return_value=1):
+        assert await registry.kill_by_chat_topic(1, 7) == 1
+        assert await registry.kill_by_label(1, "other") == 1
+    assert registry.stop_count(1) == 2

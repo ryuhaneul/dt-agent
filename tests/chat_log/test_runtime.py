@@ -18,11 +18,13 @@ from ductor_bot.bus.envelope import Envelope, Origin
 from ductor_bot.chat_log.events import EventHub
 from ductor_bot.chat_log.link import OutboxDrainer, TelegramLinkMonitor
 from ductor_bot.chat_log.runtime import ChatLogRuntime
+from ductor_bot.cli.process_registry import ProcessRegistry
 from ductor_bot.config import AgentConfig, ChatLogConfig
 from ductor_bot.messenger.telegram.app import TelegramBot
 from ductor_bot.messenger.telegram.startup import run_startup
 from ductor_bot.messenger.telegram.transport import TelegramTransport
 from ductor_bot.messenger.telegram.webchat_ops import TelegramWebchatOps
+from ductor_bot.session.named import NamedSessionRegistry
 from ductor_bot.workspace.paths import DuctorPaths
 
 
@@ -181,7 +183,10 @@ async def test_shutdown_stops_runtime_after_polling_before_orchestrator(tmp_path
     bot._stop_polling_owned = AsyncMock(side_effect=polling)
     bot._chat_log_runtime = SimpleNamespace(stop=AsyncMock(side_effect=runtime_stop))
     bot._orchestrator = SimpleNamespace(
-        run_pre_shutdown_hooks=AsyncMock(), shutdown=AsyncMock(side_effect=orch_shutdown)
+        _named_sessions=NamedSessionRegistry(tmp_path / "named_sessions.json"),
+        _process_registry=ProcessRegistry(),
+        run_pre_shutdown_hooks=AsyncMock(),
+        shutdown=AsyncMock(side_effect=orch_shutdown),
     )
     bot._bot.delete_webhook = AsyncMock()
     bot._secret_input.close = AsyncMock()

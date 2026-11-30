@@ -19,6 +19,7 @@ from aiogram.exceptions import (
 )
 
 from ductor_bot.chat_log.runtime import ChatLogRuntime
+from ductor_bot.cli.process_registry import ProcessRegistry
 from ductor_bot.config import AgentConfig, ChatLogConfig, WebchatConfig
 from ductor_bot.infra.inflight import InflightTracker, InflightTurn
 from ductor_bot.messenger.telegram.app import TelegramBot
@@ -31,6 +32,7 @@ from ductor_bot.orchestrator.core import Orchestrator
 from ductor_bot.orchestrator.registry import OrchestratorResult
 from ductor_bot.session.key import SessionKey
 from ductor_bot.session.manager import SessionManager
+from ductor_bot.session.named import NamedSessionRegistry
 from ductor_bot.workspace.paths import DuctorPaths
 
 
@@ -308,7 +310,7 @@ async def test_regular_primary_startup_keeps_notice_error_behavior(make_bot):
     assert caught.value is original
 
 
-async def test_shutdown_bridge_before_runtime_and_orchestrator(make_bot):
+async def test_shutdown_bridge_before_runtime_and_orchestrator(make_bot, tmp_path):
     bot = make_bot()
     order = []
 
@@ -333,7 +335,12 @@ async def test_shutdown_bridge_before_runtime_and_orchestrator(make_bot):
     bot._stop_polling_owned = AsyncMock(side_effect=polling)
     bot._webchat_bridge_stop = bridge
     bot._chat_log_runtime = SimpleNamespace(stop=stop_runtime)
-    bot._orchestrator = SimpleNamespace(run_pre_shutdown_hooks=AsyncMock(), shutdown=stop_orch)
+    bot._orchestrator = SimpleNamespace(
+        _named_sessions=NamedSessionRegistry(tmp_path / "named_sessions.json"),
+        _process_registry=ProcessRegistry(),
+        run_pre_shutdown_hooks=AsyncMock(),
+        shutdown=stop_orch,
+    )
     bot._secret_input.close = AsyncMock()
     await bot.shutdown()
     assert order == ["polling", "bridge", "runtime", "orchestrator"]
