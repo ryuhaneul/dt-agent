@@ -7,7 +7,7 @@ import json
 import time
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -87,10 +87,11 @@ async def start_turn(request, orch, session, monkeypatch):
     monkeypatch.setattr(flows, "_user_auth_warning", AsyncMock(return_value=None))
     tasks = []
 
-    async def start(entered, *, key=KEY, prompt=PROMPT):
+    async def start(entered=None, *, key=KEY, prompt=PROMPT):
         task = asyncio.create_task(request.param(orch, key, session.name, prompt))
         tasks.append(task)
-        await asyncio.wait_for(entered.wait(), 5)
+        if entered is not None:
+            await asyncio.wait_for(entered.wait(), 5)
         return task
 
     yield start
@@ -135,6 +136,30 @@ def _assert_end_state(
 
 def _assert_idle(orch, session):
     _assert_end_state(orch, session, memory="idle", saved="idle", recoveries=0)
+
+
+async def test_mark_running_save_failure_allows_retry(orch, session, cli, start_turn, monkeypatch):
+    path = orch.paths.named_sessions_path
+    saved = path.read_bytes()
+    saved_prompt = session.last_prompt
+    error = OSError("Could not save running state")
+    fail_save = Mock(side_effect=[error, OSError("Could not save idle state")])
+
+    with monkeypatch.context() as patch:
+        patch.setattr("ductor_bot.session.named.atomic_json_save", fail_save)
+        task = await start_turn(prompt=saved_prompt)
+        with pytest.raises(OSError, match="Could not save running state") as caught:
+            await task
+
+    assert caught.value is error
+    assert not cli.started.is_set()
+    assert path.read_bytes() == saved
+    _assert_end_state(orch, session, memory="idle", saved="idle", recoveries=0, prompt=saved_prompt)
+
+    retry = await start_turn(cli.started)
+    cli.release.set()
+    assert ERROR in (await retry).text
+    _assert_idle(orch, session)
 
 
 async def test_error_response(orch, session, cli, start_turn):

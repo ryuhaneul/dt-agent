@@ -1038,17 +1038,17 @@ async def _named_flow_turn(
             return OrchestratorResult(text=t("session.still_running", name=session_name))
 
     tag = f"**[{session_name} | {ns.provider}]**\n"
-    orch._named_sessions.mark_running(
-        key.chat_id,
-        session_name,
-        text,
-        transport=key.transport,
-        topic_id=key.topic_id,
-    )
     turn = orch._named_sessions.begin_foreground_turn(
         ns, key.chat_id, orch._process_registry.stop_count(key.chat_id)
     )
     try:
+        orch._named_sessions.mark_running(
+            key.chat_id,
+            session_name,
+            text,
+            transport=key.transport,
+            topic_id=key.topic_id,
+        )
         append_prompt, snapshot_off = await build_append_prompt(
             orch, provider=ns.provider, is_new=not ns.session_id, include_mainmemory_policy=False
         )
@@ -1155,18 +1155,18 @@ async def _named_streaming_turn(  # noqa: PLR0913
 
     cb = cbs or StreamingCallbacks()
     tag = f"**[{session_name} | {ns.provider}]**\n"
-    orch._named_sessions.mark_running(
-        key.chat_id,
-        session_name,
-        text,
-        # API turns share this record; their request origin must not replace its route.
-        transport=None if transport_override else key.transport,
-        topic_id=key.topic_id,
-    )
     turn = orch._named_sessions.begin_foreground_turn(
         ns, key.chat_id, orch._process_registry.stop_count(key.chat_id)
     )
     try:
+        orch._named_sessions.mark_running(
+            key.chat_id,
+            session_name,
+            text,
+            # API turns share this record; their request origin must not replace its route.
+            transport=None if transport_override else key.transport,
+            topic_id=key.topic_id,
+        )
         append_prompt, snapshot_off = await build_append_prompt(
             orch, provider=ns.provider, is_new=not ns.session_id, include_mainmemory_policy=False
         )
