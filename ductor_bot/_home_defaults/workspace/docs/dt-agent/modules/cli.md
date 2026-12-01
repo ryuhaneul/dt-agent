@@ -132,6 +132,7 @@ Timeout behavior in current production paths:
 - provider wrappers accept both `timeout_seconds` and `timeout_controller`, and pass both into executor helpers.
 - `SubprocessSpec.timeout_controller` is used when orchestrator flows build a controller (`flows._make_timeout_controller`), including foreground, foreground named-session/follow-up and heartbeat execution.
 - when no controller is supplied, executor falls back to plain `asyncio.timeout(...)`.
+- if the executor's stream time limit alone cancels an event callback, `CLIService` waits for stream cleanup and returns a timeout result with the initial CLI session ID when available. Activity-based extensions do not apply during that callback. Gemini streaming retains its existing timeout behavior.
 - timeout-only paths include cron/webhook one-shot runs, background `/session` workers and inter-agent turns. Task-result/task-question/session-injection turns also use timeout-only execution.
 
 Status-callback nuance:

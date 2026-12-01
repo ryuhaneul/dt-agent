@@ -12,6 +12,7 @@ import contextlib
 import logging
 import os
 import signal
+import weakref
 from asyncio import CancelledError, ensure_future, shield
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
@@ -32,6 +33,8 @@ from ductor_bot.infra.platform import CREATION_FLAGS as _CREATION_FLAGS
 from ductor_bot.infra.process_tree import force_kill_process_tree
 
 if TYPE_CHECKING:
+    from typing import Any
+
     from ductor_bot.cli.process_registry import TrackedProcess
 
 logger = logging.getLogger(__name__)
@@ -39,6 +42,18 @@ logger = logging.getLogger(__name__)
 _INTERRUPTED_PIPE_WAIT_SECONDS = 0.25
 
 _CleanupResult = TypeVar("_CleanupResult")
+
+
+# The task consuming each running stream and that stream's current time limit.
+_STREAM_TIMERS: weakref.WeakKeyDictionary[asyncio.Task[Any], list[asyncio.Timeout]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def stream_time_limit_fired(task: asyncio.Task[Any]) -> bool:
+    """Whether the time limit of the stream *task* is consuming has fired."""
+    slot = _STREAM_TIMERS.get(task)
+    return slot[0].expired() if slot else False
 
 
 async def await_process_cleanup(cleanup: Awaitable[_CleanupResult]) -> _CleanupResult:
@@ -334,6 +349,9 @@ async def run_streaming_subprocess(  # noqa: C901, PLR0912, PLR0915 -- subproces
     stderr_drain = asyncio.create_task(process.stderr.read())
     group_terminated = False
     timer_slot: list[asyncio.Timeout] = []
+    consumer = asyncio.current_task()
+    if consumer is not None:
+        _STREAM_TIMERS[consumer] = timer_slot
 
     try:
         try:
@@ -367,6 +385,8 @@ async def run_streaming_subprocess(  # noqa: C901, PLR0912, PLR0915 -- subproces
             _disarm_stream_timer(timer_slot)
             raise
         finally:
+            if consumer is not None and _STREAM_TIMERS.get(consumer) is timer_slot:
+                del _STREAM_TIMERS[consumer]
             if not stdin_feed.done():
                 stdin_feed.cancel()
             with contextlib.suppress(BaseException):

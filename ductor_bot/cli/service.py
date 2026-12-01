@@ -9,6 +9,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -16,6 +17,7 @@ from ductor_bot.cli import codex_usage
 from ductor_bot.cli.autocompact import resolve_autocompact
 from ductor_bot.cli.base import CLIConfig
 from ductor_bot.cli.claude_features import SNAPSHOT_FLAG
+from ductor_bot.cli.executor import stream_time_limit_fired
 from ductor_bot.cli.factory import create_cli
 from ductor_bot.cli.stream_events import (
     AssistantTextDelta,
@@ -249,7 +251,7 @@ class CLIService:
         )
         return self._complete(request, response, provider)
 
-    async def _execute_streaming(  # noqa: PLR0913
+    async def _execute_streaming(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- stream lifecycle
         self,
         request: AgentRequest,
         *,
@@ -280,6 +282,10 @@ class CLIService:
             on_compact_boundary,
         )
 
+        task = asyncio.current_task()
+        cancels_before = task.cancelling() if task is not None else 0
+        event_timed_out = False
+        close_task: asyncio.Task[None] | None = None
         try:
             stream = cli.send_streaming(
                 prompt=request.cli_prompt,
@@ -298,7 +304,21 @@ class CLIService:
                     ):
                         logger.info("Streaming aborted mid-stream chat=%d", request.chat_id)
                         break
-                    text, result = await callbacks.dispatch(event)
+                    try:
+                        text, result = await callbacks.dispatch(event)
+                    except asyncio.CancelledError:
+                        if (
+                            task is None
+                            or not stream_time_limit_fired(task)
+                            or task.cancelling() != cancels_before + 1
+                            or self._process_registry.was_aborted(request.chat_id)
+                            or self._process_registry.was_aborted_topic(
+                                request.chat_id, request.topic_id
+                            )
+                        ):
+                            raise
+                        event_timed_out = True
+                        break
                     accumulated_text += text
                     if result is not None:
                         result_event = result
@@ -309,6 +329,14 @@ class CLIService:
                     close_task = asyncio.create_task(stream.aclose())
                     self._stream_close_tasks.add(close_task)
                     close_task.add_done_callback(self._stream_close_done)
+
+            if event_timed_out and close_task is not None:
+                with suppress(Exception):
+                    await asyncio.shield(close_task)
+                result_event = ResultEvent(type="result", result="__TIMEOUT__", is_error=True)
+                logger.warning(
+                    "Stream timed out during event handling label=%s", request.process_label
+                )
         except asyncio.CancelledError:
             raise
         except (OSError, RuntimeError, ValueError, UnicodeDecodeError):
