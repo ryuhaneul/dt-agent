@@ -232,7 +232,7 @@ DT Agent is based on ductor v0.20.1. The project metadata retains the PleaseProm
 
 ## 7. Known limitations
 
-- **Stream timeout during event handling.** Activity-based extensions do not apply when the time limit expires during an event callback. Gemini streaming retains its existing timeout behavior.
+- **Stream timeout during event handling.** Activity-based extensions do not apply when the time limit expires during an event callback. Gemini streaming retains its existing timeout behavior. A message the callback was sending when the limit expired is sent again when the turn finishes; if the server had already accepted the first request, that piece appears twice (seen with the first message of a Telegram edit-mode bubble and with Matrix).
 - **Named turns left running by an older version.** Entries already saved as `running` can be recovered once on the first startup after upgrading.
 - **Named turns interrupted during shutdown.** If the session stays open and the user had not already stopped the turn when shutdown began, a turn that ends without a successful response during shutdown stays `running` and can be replayed after restart. This includes CLI errors and stops that leave the session open.
 
