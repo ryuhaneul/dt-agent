@@ -2,13 +2,24 @@
 
 from __future__ import annotations
 
-from typing import Any
+import asyncio
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 from ductor_bot.cli.types import AgentResponse
 from ductor_bot.orchestrator.core import Orchestrator
 from ductor_bot.orchestrator.flows import normal, normal_streaming
 from ductor_bot.session.key import SessionKey
+from ductor_bot.text.response_format import timeout_error_text
+from tests.cli.test_service import _fake_streaming_cli
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    import pytest
+
+    from ductor_bot.config import AgentConfig
+    from ductor_bot.workspace.paths import DuctorPaths
 
 
 def _mock_response(**kwargs: Any) -> AgentResponse:
@@ -271,3 +282,39 @@ async def test_streaming_auth_error_shows_hint(orch: Orchestrator) -> None:
     result = await normal_streaming(orch, SessionKey(chat_id=1), "Test")
 
     assert "Authentication failed" in result.text
+
+
+async def test_stream_event_timeout_preserves_new_session(
+    workspace: tuple[DuctorPaths, AgentConfig],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths, config = workspace
+    config.ductor_home = str(paths.ductor_home)
+    config.timeouts.normal = 1
+    config.timeouts.warning_intervals = []
+    orch = Orchestrator(config, paths)
+    key = SessionKey(chat_id=1)
+    seen_text: list[str] = []
+
+    async def on_text(text: str) -> None:
+        seen_text.append(text)
+        await asyncio.Future()
+
+    async with _fake_streaming_cli(monkeypatch, tmp_path) as (cli, _):
+        consumer = asyncio.create_task(
+            orch.handle_message_streaming(key, "first", on_text_delta=on_text)
+        )
+        try:
+            result = await asyncio.wait_for(consumer, 5)
+            assert seen_text == ["hello"]
+            assert result.text == timeout_error_text(config.model, 1)
+            session = await orch._sessions.get_active(key)
+            assert session is not None
+            assert session.session_id == "fake-session"
+
+            followup = await asyncio.wait_for(orch.handle_message_streaming(key, "followup"), 5)
+            assert followup.text == "answer"
+            assert cli.send_streaming.call_args.kwargs["resume_session"] == "fake-session"
+        finally:
+            await asyncio.gather(*orch._cli_service._stream_close_tasks, return_exceptions=True)

@@ -3,18 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from collections.abc import AsyncGenerator
-from contextlib import suppress
-from typing import Any
+from contextlib import asynccontextmanager, suppress
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from ductor_bot.cli import executor
 from ductor_bot.cli.process_registry import ProcessRegistry
 from ductor_bot.cli.service import CLIService, CLIServiceConfig
 from ductor_bot.cli.stream_events import StreamEvent, ToolUseEvent
+from ductor_bot.cli.timeout_controller import TimeoutConfig, TimeoutController
 from ductor_bot.cli.types import AgentRequest, AgentResponse, CLIResponse
 from ductor_bot.config import ModelRegistry
+from ductor_bot.infra.process_tree import force_kill_process_tree, terminate_process_tree
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from ductor_bot.cli.base import CLIConfig
 
 
 def _make_service(**overrides: Any) -> CLIService:
@@ -513,3 +522,187 @@ async def test_service_closes_abandoned_stream_without_waiting(
             await asyncio.gather(*getattr(svc, "_stream_close_tasks", ()), return_exceptions=True)
             with suppress(RuntimeError, asyncio.CancelledError):
                 await stream.aclose()
+
+
+async def _fake_cli_events(line: str) -> AsyncGenerator[StreamEvent, None]:
+    from ductor_bot.cli.stream_events import AssistantTextDelta, ResultEvent, SystemInitEvent
+
+    if line == "init":
+        yield SystemInitEvent(type="system", session_id="fake-session")
+    elif line == "result":
+        yield ResultEvent(type="result", session_id="fake-session", result="answer")
+    else:
+        yield AssistantTextDelta(type="assistant", text=line)
+
+
+@asynccontextmanager
+async def _fake_streaming_cli(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    terminate_on_close: bool = False,
+) -> AsyncGenerator[tuple[MagicMock, list[asyncio.subprocess.Process]], None]:
+    script = tmp_path / "fake_cli.py"
+    script.write_text(
+        "import sys, time\n"
+        "print('init')\n"
+        "print('hello')\n"
+        "if sys.argv[1] == 'finish':\n"
+        "    print('result')\n"
+        "else:\n"
+        "    print('more text')\n"
+        "    time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    children: list[asyncio.subprocess.Process] = []
+    streams: list[AsyncGenerator[StreamEvent, None]] = []
+    spawn = asyncio.create_subprocess_exec
+
+    async def spawn_child(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
+        assert list(args[:3]) == [sys.executable, "-u", str(script)]
+        child = await spawn(*args, **kwargs)
+        children.append(child)
+        return child
+
+    def kill_child(pid: int) -> None:
+        assert any(child.pid == pid for child in children)
+        force_kill_process_tree(pid)
+
+    def terminate_child(pid: int) -> None:
+        assert any(child.pid == pid for child in children)
+        terminate_process_tree(pid)
+
+    cli = MagicMock()
+
+    def make_cli(config: CLIConfig) -> MagicMock:
+        def send_streaming(
+            *,
+            prompt: str,
+            resume_session: str | None,
+            timeout_seconds: float | None,
+            timeout_controller: TimeoutController | None,
+            **_kwargs: Any,
+        ) -> AsyncGenerator[StreamEvent, None]:
+            spec = executor.SubprocessSpec(
+                [sys.executable, "-u", str(script), "finish" if resume_session else "wait"],
+                str(tmp_path),
+                prompt,
+                timeout_seconds,
+                timeout_controller,
+                terminate_on_close=terminate_on_close,
+            )
+            stream = executor.run_streaming_subprocess(config, spec, _fake_cli_events)
+            streams.append(stream)
+            return stream
+
+        cli.send_streaming.side_effect = send_streaming
+        return cli
+
+    with monkeypatch.context() as patches:
+        patches.setattr(executor.asyncio, "create_subprocess_exec", spawn_child)
+        patches.setattr(executor, "force_kill_process_tree", kill_child)
+        patches.setattr("ductor_bot.cli.process_registry.force_kill_process_tree", kill_child)
+        patches.setattr("ductor_bot.cli.process_registry.terminate_process_tree", terminate_child)
+        patches.setattr("ductor_bot.cli.service.create_cli", make_cli)
+        try:
+            yield cli, children
+        finally:
+            try:
+                for stream in streams:
+                    await stream.aclose()
+            finally:
+                for child in children:
+                    if child.returncode is None:
+                        with suppress(ProcessLookupError):
+                            child.kill()
+                    await asyncio.wait_for(child.communicate(), 2)
+
+
+@pytest.mark.parametrize("terminate_on_close", [False, True])
+@pytest.mark.parametrize("timer", ["plain", "controller", "extend"])
+async def test_stream_timeout_during_event(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, timer: str, terminate_on_close: bool
+) -> None:
+    svc = _make_service(working_dir=str(tmp_path))
+    controller = (
+        None
+        if timer == "plain"
+        else TimeoutController(
+            TimeoutConfig(timeout_seconds=1, extend_on_activity=timer == "extend")
+        )
+    )
+    request = AgentRequest(
+        prompt="hello", chat_id=1, timeout_seconds=1, timeout_controller=controller
+    )
+
+    seen_text: list[str] = []
+
+    async def on_text(text: str) -> None:
+        seen_text.append(text)
+        await asyncio.Future()
+
+    async with _fake_streaming_cli(
+        monkeypatch, tmp_path, terminate_on_close=terminate_on_close
+    ) as (_, children):
+        consumer = asyncio.create_task(svc.execute_streaming(request, on_text_delta=on_text))
+        try:
+            response = await asyncio.wait_for(consumer, 5)
+            assert seen_text == ["hello"]
+            assert response.result == ""
+            assert response.is_error
+            assert response.timed_out
+            assert response.session_id == "fake-session"
+            assert children[0].returncode is not None
+            assert not svc._process_registry.has_active(1)
+            assert consumer.cancelling() == 0
+            if controller is not None:
+                assert controller._extensions_used == 0
+        finally:
+            await asyncio.gather(*svc._stream_close_tasks, return_exceptions=True)
+
+
+@pytest.mark.parametrize("cancel_mode", ["external", "overlap", "stop_chat", "stop_topic"])
+async def test_stream_event_preserves_cancellation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cancel_mode: str
+) -> None:
+    svc = _make_service(working_dir=str(tmp_path))
+    request = AgentRequest(prompt="hello", chat_id=1, topic_id=7, timeout_seconds=1)
+    callback_started = asyncio.Event()
+    timer_slot: list[asyncio.Timeout] = []
+    with_timeout = executor._stream_with_timeout
+
+    def capture_timer(*args: Any, **kwargs: Any) -> AsyncGenerator[StreamEvent, None]:
+        nonlocal timer_slot
+        timer_slot = kwargs["timer_slot"]
+        return with_timeout(*args, **kwargs)
+
+    monkeypatch.setattr(executor, "_stream_with_timeout", capture_timer)
+
+    async def on_text(_text: str) -> None:
+        callback_started.set()
+        await asyncio.Future()
+
+    async with _fake_streaming_cli(monkeypatch, tmp_path):
+        consumer = asyncio.create_task(svc.execute_streaming(request, on_text_delta=on_text))
+        stop_task = None
+        try:
+            await asyncio.wait_for(callback_started.wait(), 2)
+            if cancel_mode == "external":
+                consumer.cancel()
+            elif cancel_mode == "overlap":
+                deadline = timer_slot[0].when()
+                assert deadline is not None
+                asyncio.get_running_loop().call_at(deadline, consumer.cancel)
+            elif cancel_mode == "stop_chat":
+                stop_task = asyncio.create_task(svc._process_registry.kill_all(1))
+            else:
+                stop_task = asyncio.create_task(svc._process_registry.kill_by_chat_topic(1, 7))
+
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(consumer, 5)
+        finally:
+            if not consumer.done():
+                consumer.cancel()
+            await asyncio.gather(consumer, *svc._stream_close_tasks, return_exceptions=True)
+            if stop_task is not None:
+                await stop_task

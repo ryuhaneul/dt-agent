@@ -108,6 +108,7 @@ DT Agent is based on ductor v0.20.1. The project metadata retains the PleaseProm
 | Change / interface | Behavior |
 | --- | --- |
 | Foreground Named turn end state | Direct Named turns persist their end state. A stop, error, or cancellation outside shutdown saves `idle` if the session stays open, so startup does not retry the prompt. During shutdown, an incomplete turn stays `running` for recovery unless the user stopped it before shutdown began. |
+| Stream timeout during event handling | When the stream time limit alone cancels an event callback, the turn returns a timeout result and preserves the CLI session ID once the stream closes. |
 | Busy Telegram buttons and result-injection typing | Ordinary AI-bound buttons use the existing queue notice and cancel control, reply in the same topic, and suppress duplicate clicks until completion or cancellation cleanup; shutdown never executes a waiting choice and callbacks are not replayed. Result injection shows best-effort Telegram/Matrix typing; Slack, headless and private task-question answers show none. Delivery protocol, message ingress and journal policy are unchanged; dedup is memory-only. |
 | Headless delegated agents | HeadlessBot participates in the bus/registry and observer wiring without a messenger. Its cron/heartbeat/webhook observers are disabled; headless is sub-only. |
 | Async sender/receiver restrictions | Headless asynchronous outbound requests and async results addressed to headless are rejected. An async sender must have a registered result receiver. Incoming delegated turns reject async onward sends even for a messenger sub; synchronous onward calls remain allowed. |
@@ -231,6 +232,7 @@ DT Agent is based on ductor v0.20.1. The project metadata retains the PleaseProm
 
 ## 7. Known limitations
 
+- **Stream timeout during event handling.** Activity-based extensions do not apply when the time limit expires during an event callback. Gemini streaming retains its existing timeout behavior. A message the callback was sending when the limit expired is sent again when the turn finishes; if the server had already accepted the first request, that piece appears twice (seen with the first message of a Telegram edit-mode bubble and with Matrix).
 - **Named turns left running by an older version.** Entries already saved as `running` can be recovered once on the first startup after upgrading.
 - **Named turns interrupted during shutdown.** If the session stays open and the user had not already stopped the turn when shutdown began, a turn that ends without a successful response during shutdown stays `running` and can be replayed after restart. This includes CLI errors and stops that leave the session open.
 
