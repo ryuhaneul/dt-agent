@@ -216,6 +216,8 @@ The standard image installs `/etc/claude-code/managed-settings.d/10-dt-agent-ret
 Conversation history keeps accumulating under `DUCTOR_HOME` and uses disk space; `CleanupObserver` does not remove it.
 Because this is a managed setting, user settings cannot shorten retention; add a later-named drop-in and rebuild the image to use a shorter period.
 
+A new install created by onboarding also starts with Claude Code auto memory off: onboarding writes `DUCTOR_CLAUDE_AUTO_MEMORY="off"` to the repository root `.env` (not the `.env` in `DUCTOR_HOME`), and the image build then installs `/etc/claude-code/managed-settings.d/20-dt-agent-auto-memory.json` with `autoMemoryEnabled: false`. An install that predates this, or an image built without onboarding, has no such line, so updating changes nothing; to turn auto memory off there, add `DUCTOR_CLAUDE_AUTO_MEMORY=off` to the root `.env` and update (rebuild). With `off`, slot and project settings cannot turn auto memory back on. Removing the line and rebuilding only lifts the policy: it does not turn auto memory on, and a `false` already stored in a slot's settings still applies. Higher-priority managed sources may supersede this policy as well.
+
 ```bash
 ./scripts/login.sh claude --list
 ./scripts/login.sh claude alt

@@ -216,6 +216,8 @@ docker compose up -d --build
 대화 기록은 `DUCTOR_HOME` 아래 계속 쌓여 디스크를 사용하며 `CleanupObserver`는 이를 지우지 않습니다.
 managed 설정이므로 사용자 설정으로 보존 기간을 줄일 수 없습니다. 더 짧게 보존하려면 이름이 더 뒤인 drop-in을 추가하고 이미지를 다시 빌드하십시오.
 
+온보딩으로 만든 새 설치는 Claude Code 자동 메모(auto memory)도 꺼진 채 시작합니다. 온보딩이 저장소 루트 `.env`(`DUCTOR_HOME`의 `.env`가 아님)에 `DUCTOR_CLAUDE_AUTO_MEMORY="off"`를 쓰고, 이미지 빌드가 `/etc/claude-code/managed-settings.d/20-dt-agent-auto-memory.json`에 `autoMemoryEnabled: false`를 설치합니다. 그 이전에 만든 설치나 온보딩 없이 직접 빌드한 이미지에는 이 줄이 없으므로 업데이트해도 동작이 바뀌지 않습니다. 그런 설치에서 자동 메모를 끄려면 루트 `.env`에 `DUCTOR_CLAUDE_AUTO_MEMORY=off`를 넣고 업데이트(재빌드)하십시오. `off`이면 슬롯·프로젝트 설정으로 자동 메모를 다시 켤 수 없습니다. 줄을 지우고 다시 빌드하면 강제가 풀릴 뿐 자동 메모를 켜지는 않으며, 슬롯 설정에 이미 있는 `false`는 그대로 적용됩니다. 우선순위가 더 높은 managed 출처는 이 정책도 대체할 수 있습니다.
+
 ```bash
 ./scripts/login.sh claude --list
 ./scripts/login.sh claude alt

@@ -152,6 +152,7 @@ def test_noninteractive_outputs(onboarding, options, extras, api, webhook, bind)
         "DUCTOR_HOME": str(home), "DUCTOR_EXTRAS": extras,
         "DUCTOR_WEBHOOK_BIND": bind, "DUCTOR_API_BIND": bind,
         "DUCTOR_UID": str(os.getuid()), "DUCTOR_GID": str(os.getgid()),
+        "DUCTOR_CLAUDE_AUTO_MEMORY": "off",
     }
     assert shared_env["TZ"] == "UTC"
     assert len(shared_env["BROWSER_TOKEN"]) == 64

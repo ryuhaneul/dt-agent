@@ -16,6 +16,8 @@ nested sandbox Dockerfile is no longer packaged.
 
 The image validates its fixed Claude transcript retention policy at build time. The policy directories are root-owned 0755 and the JSON file is root-owned 0644, so the runtime user can read but cannot modify them. The standard image installs `/etc/claude-code/managed-settings.d/10-dt-agent-retention.json` with `cleanupPeriodDays: 36500`, covering every in-container Claude invocation regardless of slot (bot calls, streaming, one-shot tasks, sub-agents, login and direct execution). Higher-priority managed sources such as organization server policies may supersede this local policy; administrators can deliberately override the value with a later-named drop-in in the same directory ([how Claude Code combines managed sources](https://code.claude.com/docs/en/managed-settings#how-claude-code-combines-managed-sources)).
 
+When the build argument `DUCTOR_CLAUDE_AUTO_MEMORY` is `off`, the image also installs and validates `/etc/claude-code/managed-settings.d/20-dt-agent-auto-memory.json` (`autoMemoryEnabled: false`) with the same ownership and mode. An empty value installs nothing and any other value fails the build. Compose takes the value from the repository root `.env`; onboarding writes `off` there on a new install only, so existing installs are unchanged by updates.
+
 ## Development and verification
 
 Work in a separate Git worktree. Keep the operating worktree on its

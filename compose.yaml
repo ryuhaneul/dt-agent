@@ -29,6 +29,7 @@ services:
         DUCTOR_UID: "${DUCTOR_UID:-1000}"
         DUCTOR_GID: "${DUCTOR_GID:-1000}"
         DUCTOR_EXTRAS: "${DUCTOR_EXTRAS:-}"
+        DUCTOR_CLAUDE_AUTO_MEMORY: "${DUCTOR_CLAUDE_AUTO_MEMORY:-}"
     container_name: ductor-bot
     restart: unless-stopped
     init: true

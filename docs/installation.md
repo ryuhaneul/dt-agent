@@ -45,6 +45,10 @@ Every onboarding option is listed in [Onboarding options](#onboarding-options) b
    defaults; the saved Telegram token stays hidden and blank input retains it.
    Groups change only with --allowed-groups/ONBOARD_ALLOWED_GROUPS, not a question.
    Env-file force/replacement and permission rules are unchanged; back up first.
+   One setting is carried over: a --force rerun keeps `DUCTOR_CLAUDE_AUTO_MEMORY` in the
+   repository root `.env` as written, or keeps it absent. A root `.env` that cannot be
+   read, or that Compose would reject, is replaced without it. A value that refers to
+   another variable is kept as written, but that other variable is not carried over.
    To reset configuration, delete DUCTOR_HOME/config/config.json and rerun onboarding.
 
 3. Build and start:

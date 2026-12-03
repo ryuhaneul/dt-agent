@@ -180,6 +180,120 @@ class OnboardPreservationTests(unittest.TestCase):
         self.assertFalse(config['webhooks']['enabled'])
         self.assertEqual(config['matrix']['password'], '')
 
+    # Claude Code auto memory: only a new install gets the build-argument line.
+
+    def onboard(self, *options):
+        return subprocess.run([sys.executable, str(self.repo / 'scripts/onboard.py'),
+                               '--no-prompt', '--home', str(self.home), *options],
+                              capture_output=True, text=True)
+
+    def first_run_options(self):
+        token_file = self.home / 'token'
+        token_file.write_text('123:SYNTHETIC')
+        return ('--telegram-token-file', str(token_file), '--allowed-users', '321')
+
+    def complete_saved_config(self):
+        # A rerun without --force keeps config.json as it is, so it must already hold every default.
+        self.assertEqual(self.onboard('--force').returncode, 0)
+        (self.repo / '.env').unlink()
+
+    def root_env_after(self, *options):
+        result = self.onboard(*options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return (self.repo / '.env').read_text()
+
+    def test_auto_memory_is_off_on_a_new_install(self):
+        self.path.unlink()
+        self.assertIn('DUCTOR_CLAUDE_AUTO_MEMORY="off"\n',
+                      self.root_env_after(*self.first_run_options()).splitlines(keepends=True))
+
+    def test_auto_memory_rerun_without_force_leaves_root_env_untouched(self):
+        self.complete_saved_config()
+        body = 'DUCTOR_HOME="/synthetic"\nDUCTOR_EXTRAS=""\n'
+        (self.repo / '.env').write_text(body)
+        self.assertEqual(self.root_env_after(), body)
+
+    def test_auto_memory_is_not_set_for_an_existing_home_in_a_new_repository(self):
+        self.complete_saved_config()
+        self.assertNotIn('DUCTOR_CLAUDE_AUTO_MEMORY', self.root_env_after())
+
+    def test_auto_memory_force_rerun_keeps_an_existing_line_as_written(self):
+        (self.repo / '.env').write_text('DUCTOR_HOME="/synthetic"\nDUCTOR_CLAUDE_AUTO_MEMORY=off\n')
+        lines = self.root_env_after('--force').splitlines()
+        self.assertEqual([line for line in lines if 'AUTO_MEMORY' in line],
+                         ['DUCTOR_CLAUDE_AUTO_MEMORY=off'])
+        self.assertIn(f'DUCTOR_HOME={json.dumps(str(self.home))}', lines)
+
+    def test_auto_memory_force_rerun_reads_statements_the_way_compose_does(self):
+        key = 'DUCTOR_CLAUDE_AUTO_MEMORY'
+        for body, kept in (
+            (f'export {key}=off\n', [f'export {key}=off']),
+            (f'{key}: off\n', [f'{key}: off']),
+            (f'OTHER="first\n{key}=off\n"\n', []),
+            (f'{key}=off\n{key}\n', [f'{key}=off', key]),
+        ):
+            with self.subTest(body=body):
+                (self.repo / '.env').write_text(body)
+                lines = self.root_env_after('--force').splitlines()
+                self.assertEqual([line for line in lines if key in line], kept)
+                self.assertFalse([line for line in lines if 'OTHER' in line or line == '"'])
+
+    def test_auto_memory_force_rerun_reads_past_a_byte_order_mark_and_stray_bytes(self):
+        key = b'DUCTOR_CLAUDE_AUTO_MEMORY'
+        for body in (b'\xef\xbb\xbf' + key + b'=off\n', b'# caf\xe9\n' + key + b'=off\n'):
+            with self.subTest(body=body):
+                (self.repo / '.env').write_bytes(body)
+                self.assertIn(key.decode() + '=off', self.root_env_after('--force').splitlines())
+
+    def test_env_statement_follows_compose_statement_rules(self):
+        key = 'KEY'
+        for name, text, expected in (
+            ('plain', 'A=1\nKEY=off\nB=2\n', 'KEY=off\n'),
+            ('quoted', 'KEY="off"\n', 'KEY="off"\n'),
+            ('export', 'export KEY=off\n', 'export KEY=off\n'),
+            ('colon', 'KEY: off\n', 'KEY: off\n'),
+            ('inherited', 'A=1\nKEY\nB=2\n', 'KEY\n'),
+            ('inherited at the end', 'A=1\nKEY', 'KEY\n'),
+            ('empty value', 'KEY=\nB=2\n', 'KEY=\n'),
+            ('every statement', 'KEY=off\nA=1\nKEY=\n', 'KEY=off\nKEY=\n'),
+            ('inherited after a value', 'KEY=off\nKEY\n', 'KEY=off\nKEY\n'),
+            ('inline comment', 'KEY=off # note\n', 'KEY=off # note\n'),
+            ('after a closing quote', 'A="x" KEY=off\n', 'KEY=off\n'),
+            ('after a value over two lines', 'A="x\ny"\nKEY=off\n', 'KEY=off\n'),
+            ('no final line break', 'KEY=off', 'KEY=off\n'),
+            ('before an empty key', 'KEY=off\n=x\nB=2\n', 'KEY=off\n'),
+            ('before export alone', 'KEY=off\nexport\nB=2\n', 'KEY=off\n'),
+            ('after export alone at the end', 'KEY=off\nexport ', 'KEY=off\n'),
+            ('comment', '# KEY=off\n', ''),
+            ('inside a double-quoted value', 'A="first\nKEY=off\n"\nB=2\n', ''),
+            ('inside a single-quoted value', "A='first\nKEY=off\n'\n", ''),
+            ('after an escaped quote', 'A="a\\"\nKEY=off\n"\n', ''),
+            ('longer key names', 'KEY_X=off\nX_KEY=off\n', ''),
+            ('unterminated quote', 'KEY=off\nA="open\n', ''),
+            ('unexpected character', 'KEY=off\nA$=1\n', ''),
+            ('space inside a key', 'KEY=off\nA B=1\n', ''),
+            ('empty file', '', ''),
+        ):
+            with self.subTest(name):
+                self.assertEqual(ONBOARD.env_statement(text, key), expected)
+
+    def test_auto_memory_force_rerun_does_not_add_a_missing_line(self):
+        (self.repo / '.env').write_text('DUCTOR_HOME="/synthetic"\n')
+        self.assertNotIn('DUCTOR_CLAUDE_AUTO_MEMORY', self.root_env_after('--force'))
+
+    def test_auto_memory_is_not_set_when_the_saved_config_is_an_empty_object(self):
+        self.path.write_text('{}')
+        self.assertNotIn('DUCTOR_CLAUDE_AUTO_MEMORY',
+                         self.root_env_after('--force', *self.first_run_options()))
+
+    def test_auto_memory_is_not_set_when_the_saved_config_is_a_replaced_symlink(self):
+        elsewhere = self.home / 'elsewhere.json'
+        self.path.rename(elsewhere)
+        self.path.symlink_to(elsewhere)
+        self.assertNotIn('DUCTOR_CLAUDE_AUTO_MEMORY',
+                         self.root_env_after('--force', *self.first_run_options()))
+        self.assertFalse(self.path.is_symlink())
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -97,6 +97,21 @@ RUN chown root:root /etc/claude-code /etc/claude-code/managed-settings.d /etc/cl
     && chmod 0644 /etc/claude-code/managed-settings.d/10-dt-agent-retention.json \
     && python3 -c 'import json; from pathlib import Path; value = json.loads(Path("/etc/claude-code/managed-settings.d/10-dt-agent-retention.json").read_text()); assert isinstance(value, dict) and set(value) == {"cleanupPeriodDays"} and type(value["cleanupPeriodDays"]) is int and value["cleanupPeriodDays"] == 36500, "Invalid Claude retention policy"'
 
+# Optional install-wide policy: DUCTOR_CLAUDE_AUTO_MEMORY=off keeps Claude Code auto memory off
+# in every authentication slot. Left empty, the image sets nothing about auto memory.
+ARG DUCTOR_CLAUDE_AUTO_MEMORY=
+COPY docker/ductor-bot/managed-settings/20-dt-agent-auto-memory.json /tmp/20-dt-agent-auto-memory.json
+RUN set -eu; \
+    target=/etc/claude-code/managed-settings.d/20-dt-agent-auto-memory.json; \
+    case "$DUCTOR_CLAUDE_AUTO_MEMORY" in \
+        "") [ ! -e "$target" ];; \
+        off) \
+            install -o root -g root -m 0644 /tmp/20-dt-agent-auto-memory.json "$target"; \
+            python3 -c 'import json, sys; from pathlib import Path; value = json.loads(Path(sys.argv[1]).read_text()); assert value == {"autoMemoryEnabled": False} and value["autoMemoryEnabled"] is False, "Invalid Claude auto memory policy"' "$target";; \
+        *) echo "Invalid DUCTOR_CLAUDE_AUTO_MEMORY; use off or leave it empty" >&2; exit 1;; \
+    esac; \
+    rm /tmp/20-dt-agent-auto-memory.json
+
 USER ductor
 
 # State directory inside the container (host ~/.ductor is mounted here)

@@ -204,6 +204,10 @@ separate conversation history store; it does not alter provider transcripts.
 History retention does not change this Claude CLI policy. See
 [import and retention](chat_log.md).
 
+### Claude auto memory
+
+A new install created by onboarding also starts with Claude Code auto memory off: onboarding writes `DUCTOR_CLAUDE_AUTO_MEMORY="off"` to the repository root `.env` (not the `.env` in `DUCTOR_HOME`), and the image build then installs `/etc/claude-code/managed-settings.d/20-dt-agent-auto-memory.json` with `autoMemoryEnabled: false`. An install that predates this, or an image built without onboarding, has no such line, so updating changes nothing; to turn auto memory off there, add `DUCTOR_CLAUDE_AUTO_MEMORY=off` to the root `.env` and update (rebuild). With `off`, slot and project settings cannot turn auto memory back on. Removing the line and rebuilding only lifts the policy: it does not turn auto memory on, and a `false` already stored in a slot's settings still applies. Higher-priority managed sources may supersede this policy as well.
+
 ### Claude system prompt snapshot
 
 Claude Code records its system prompt at session start and at compaction (`--system-prompt-snapshot`, default **on**), so a resumed turn keeps the old text even when `MAINMEMORY.md`, `PERSONA.md` or `BEHAVIOR.md` changed. DT Agent therefore runs Claude turns with `--system-prompt-snapshot off`, which renders the system prompt anew on every request, and assembles the appended parts on every turn:

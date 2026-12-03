@@ -223,6 +223,72 @@ def env_line(key: str, value: str) -> str:
     return f"{key}={json.dumps(value)}\n"
 
 
+# How Compose splits a .env file into statements (compose-go, dotenv/parser.go).
+_ENV_SKIP = re.compile(r"(?:\s|#[^\n]*)*")  # blank space and comments between statements
+_ENV_EXPORT = re.compile(r"export[\t\n\f\r ]+")
+_ENV_BLANKS = re.compile("[\t\v\f\r \x85\xa0]*")  # skipped around a key; never a line break
+_ENV_KEY = re.compile("[\\w.\\-\\[\\]\t\v\f\r \x85\xa0]*")
+_ENV_QUOTED = re.compile(r"""(["'])(?:\\.|(?!\1)[^\\])*\1""", re.DOTALL)
+_ENV_LINE = re.compile(r"[^\n]*")
+
+
+def env_statement(text: str, wanted: str) -> str:
+    """Every statement for *wanted* in a Compose .env file, as written, or "" without one.
+
+    Statements are told apart the way Compose reads the file: an optional ``export``, ``=`` or
+    ``:`` after the key, a key alone on its line, and quoted values that may span lines. A line
+    inside another variable's quoted value is therefore not a statement. A file that Compose
+    rejects gives "". All of them are kept, not only the last: a key alone on its line takes
+    its value from the environment and leaves an earlier value in place when it is not set.
+    """
+    found = ""
+    pos = 0
+    while True:
+        start = pos = _ENV_SKIP.match(text, pos).end()
+        if pos == len(text):
+            return found
+        if _ENV_EXPORT.match(text, pos):
+            pos = _ENV_BLANKS.match(text, pos + len("export")).end()
+        end = _ENV_KEY.match(text, pos).end()
+        key = text[pos:end].rstrip()
+        separator = text[end:end + 1]
+        # An empty key (``=x``, ``export`` alone) is skipped, not an error: Compose reads on.
+        if " " in key or separator not in ("=", ":", "\n", ""):
+            return ""
+        if separator in ("=", ":"):
+            pos = _ENV_BLANKS.match(text, end + 1).end()
+            if text[pos:pos + 1] in ("'", '"'):
+                quoted = _ENV_QUOTED.match(text, pos)
+                if not quoted:
+                    return ""
+                end = quoted.end()
+            else:
+                end = _ENV_LINE.match(text, pos).end()
+        if key == wanted:
+            found += text[start:end] + "\n"
+        pos = end
+
+
+AUTO_MEMORY_KEY = "DUCTOR_CLAUDE_AUTO_MEMORY"
+
+
+def auto_memory_line(root_env: Path, *, new_install: bool) -> str:
+    """The repository .env line that keeps Claude Code auto memory off in the image.
+
+    Only a new install gets it. An existing install keeps what its .env already says about
+    the key, including nothing, so a rerun never changes how that install behaves. A .env
+    that cannot be read is replaced without the line, as --force has always replaced it.
+    """
+    if new_install:
+        return env_line(AUTO_MEMORY_KEY, "off")
+    try:
+        # Like Compose: a byte order mark is skipped and bytes that are not UTF-8 do not stop it.
+        text = root_env.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return ""
+    return env_statement(text, AUTO_MEMORY_KEY)
+
+
 # argparse's own wording for each kind of command-line error, mapped to a message key. The
 # option names, values and choices it quotes are passed through unchanged.
 # DOTALL: the quoted values are what the user typed and may contain line breaks.
@@ -635,6 +701,8 @@ def main() -> int:
         shared_env = home / ".env.shared"
         config_file = home / "config" / "config.json"
         auth_dir = home / ".cli-auth"
+        # A new install has neither file yet; a symlink or an empty file counts as present.
+        new_install = not (os.path.lexists(config_file) or os.path.lexists(root_env))
         os.umask(0o077)
         auth_dir.mkdir(parents=True, exist_ok=True)
         auth_dir.chmod(0o700)
@@ -646,6 +714,7 @@ def main() -> int:
             env_line("DUCTOR_EXTRAS", extras),
             env_line("DUCTOR_WEBHOOK_BIND", bind),
             env_line("DUCTOR_API_BIND", bind),
+            auto_memory_line(root_env, new_install=new_install),
         ])
         put(root_env, root_body, force=args.force)
         put(
