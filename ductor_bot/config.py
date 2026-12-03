@@ -63,10 +63,13 @@ _DEFAULT_HEARTBEAT_ACK = "HEARTBEAT_OK"
 _DEFAULT_FLUSH_PROMPT = (
     "## PRE-COMPACTION MEMORY FLUSH\n"
     "The conversation context is about to be compacted. Before that happens: "
-    "review the recent conversation and APPEND any durable facts, decisions, "
-    "preferences, or learnings to memory_system/MAINMEMORY.md that are not "
-    "already captured there. Do NOT overwrite existing entries. If there is "
-    "nothing new worth saving, reply exactly: FLUSH_NOOP"
+    "review the recent conversation and save any durable facts, decisions, "
+    "preferences, or learnings that are not already captured in memory_system/. "
+    "MAINMEMORY.md holds only what you must always know plus an index; put details "
+    "in separate topic files under memory_system/ and link them from that index. "
+    "Prefer merging into an existing page over creating a new file. Do NOT "
+    "overwrite existing entries. If there is nothing new worth saving, reply "
+    "exactly: FLUSH_NOOP"
 )
 
 _DEFAULT_MEMORY_REFLECTION_PROMPT = (

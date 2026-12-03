@@ -1,9 +1,9 @@
 """Pre-compaction silent memory flush + LLM-driven compaction (#77, #80).
 
 When the CLI emits ``CompactBoundaryEvent`` mid-stream, this helper runs a
-silent follow-up turn that instructs the agent to APPEND durable facts to
-``memory_system/MAINMEMORY.md`` so the post-compaction context retains what
-the user just told us (#77). When the resulting file grows past
+silent follow-up turn that instructs the agent to save durable facts in
+``memory_system/`` (details in topic files, ``MAINMEMORY.md`` as the thin index)
+so they survive the compaction (#77). When ``MAINMEMORY.md`` grows past
 ``trigger_lines``, a second silent turn chains in to rewrite the file
 densely -- preserving recent entries verbatim and compressing older
 clusters into one dense semantic entry each (#80).
