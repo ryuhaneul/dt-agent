@@ -24,7 +24,7 @@ from ductor_bot.tasks.models import (
     normalise_origin_transport,
     normalise_priority,
 )
-from ductor_bot.workspace.loader import build_appended_files_block
+from ductor_bot.workspace.loader import build_appended_files_block, read_mainmemory
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -884,8 +884,15 @@ class TaskHub:
             entry.provider = eff_provider
             entry.model = eff_model
         mode = self._agent_snapshot_modes.get(entry.parent_agent, self._snapshot_mode)
-        if await snapshot_refresh_active(mode, eff_provider):
+        snapshot_off = await snapshot_refresh_active(mode, eff_provider)
+        if snapshot_off:
             request = replace(request, claude_snapshot_off=True)
+        registered_paths = self._agent_paths.get(entry.parent_agent)
+        if registered_paths is not None and (resume_session is None or snapshot_off):
+            mainmemory = await asyncio.to_thread(read_mainmemory, registered_paths)
+            if mainmemory.strip():
+                append = f"{mainmemory}\n\n{files_block}" if files_block else mainmemory
+                request = replace(request, append_system_prompt=append)
         return request
 
     def _instruction_context(self, entry: TaskEntry) -> str | None:

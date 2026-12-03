@@ -12,7 +12,7 @@ import pytest
 
 from ductor_bot.cli.process_registry import ProcessRegistry
 from ductor_bot.tasks.hub import TaskHub
-from ductor_bot.tasks.models import TaskResult, TaskSubmit
+from ductor_bot.tasks.models import TaskEntry, TaskResult, TaskSubmit
 from ductor_bot.tasks.registry import TaskRegistry
 from ductor_bot.workspace.paths import DuctorPaths
 
@@ -1443,6 +1443,57 @@ class TestAppendSystemPromptFiles:
         await hub.shutdown()
         request = cli.execute.await_args.args[0]
         assert request.append_system_prompt is None
+
+
+class TestAppendMainmemory:
+    @pytest.mark.parametrize("memory", ["Dev memory.", None, "", " \n\t"])
+    async def test_parent_memory_precedes_files(
+        self, registry: TaskRegistry, tmp_path: Path, memory: str | None
+    ) -> None:
+        main_paths = DuctorPaths(ductor_home=tmp_path / "main")
+        main_paths.mainmemory_path.parent.mkdir(parents=True)
+        main_paths.mainmemory_path.write_text("Main memory.")
+        dev_paths = DuctorPaths(ductor_home=tmp_path / "dev")
+        dev_paths.mainmemory_path.parent.mkdir(parents=True)
+        if memory is not None:
+            dev_paths.mainmemory_path.write_text(memory)
+        (dev_paths.workspace / "PERSONA.md").write_text("Dev persona.")
+        cli = _make_cli_service()
+        hub = TaskHub(
+            registry,
+            main_paths,
+            cli_service=cli,
+            config=_make_config(),
+            append_system_prompt_files=["PERSONA.md"],
+            claude_system_prompt_snapshot="on",
+        )
+        hub.set_agent_paths("main", main_paths)
+        hub.set_agent_paths("dev", dev_paths)
+        entry = TaskEntry("t1", 42, "dev", "T", "go", "claude", "opus", "running")
+        request = await hub._prepare_request(entry, "go", cli, None)
+        expected = f"{memory}\n\nDev persona." if memory and memory.strip() else "Dev persona."
+        assert request.append_system_prompt == expected
+
+    async def test_unregistered_parent_uses_only_fallback_files(
+        self, registry: TaskRegistry, tmp_path: Path
+    ) -> None:
+        main_paths = DuctorPaths(ductor_home=tmp_path / "main")
+        main_paths.mainmemory_path.parent.mkdir(parents=True)
+        main_paths.mainmemory_path.write_text("Main memory.")
+        (main_paths.workspace / "PERSONA.md").write_text("Main persona.")
+        cli = _make_cli_service()
+        hub = TaskHub(
+            registry,
+            main_paths,
+            cli_service=cli,
+            config=_make_config(),
+            append_system_prompt_files=["PERSONA.md"],
+            claude_system_prompt_snapshot="on",
+        )
+        hub.set_agent_paths("main", main_paths)
+        entry = TaskEntry("t1", 42, "other", "T", "go", "claude", "opus", "running")
+        request = await hub._prepare_request(entry, "go", cli, None)
+        assert request.append_system_prompt == "Main persona."
 
 
 # -- a stale kill reaches the parent as a failure; a user's cancel stays a cancel ------------------

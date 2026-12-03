@@ -148,7 +148,7 @@ async def test_foreground_turn_on_mode_has_no_flag_and_no_memory_on_resume(snaps
     assert resumed.append_system_prompt is None
 
 
-# -- inter-agent turns and tasks: flag only ---------------------------------------------
+# -- inter-agent turns: flag only ---------------------------------------------
 
 
 async def test_interagent_turn_gets_the_flag_but_keeps_its_append_policy(snapshot_orch) -> None:
@@ -255,24 +255,40 @@ def _entry(parent: str = "main") -> MagicMock:
     )
 
 
+@pytest.mark.parametrize("resume_session", [None, "sid-1"])
 @pytest.mark.parametrize(
-    ("provider", "modes", "parent", "expected"),
+    ("provider", "modes", "parent", "supported", "expected"),
     [
-        ("claude", {}, "main", True),
-        ("codex", {}, "main", False),
-        ("claude", {"sub": "on"}, "sub", False),  # the agent's own mode, not main's
-        ("claude", {"sub": "on"}, "main", True),
+        ("claude", {}, "main", True, True),
+        ("codex", {}, "main", True, False),
+        ("gemini", {}, "main", True, False),
+        ("grok", {}, "main", True, False),
+        ("claude", {"sub": "on"}, "sub", True, False),  # the agent's own mode, not main's
+        ("claude", {"sub": "on"}, "main", True, True),
+        ("claude", {}, "main", False, False),
     ],
 )
-async def test_task_requests_get_only_the_flag(
-    tmp_path: Path, provider: str, modes: dict[str, str], parent: str, expected: bool
+async def test_task_requests_get_memory_and_flag_by_session_policy(
+    tmp_path: Path,
+    provider: str,
+    modes: dict[str, str],
+    parent: str,
+    supported: bool,
+    expected: bool,
+    resume_session: str | None,
 ) -> None:
+    claude_features._supported = supported
     hub, cli = _task_hub(tmp_path, provider)
+    for agent in ("main", "sub"):
+        paths = DuctorPaths(ductor_home=tmp_path / agent)
+        paths.mainmemory_path.parent.mkdir(parents=True)
+        paths.mainmemory_path.write_text(MEMORY)
+        hub.set_agent_paths(agent, paths)
     for agent, mode in modes.items():
         hub.set_agent_snapshot_mode(agent, mode)
-    request = await hub._prepare_request(_entry(parent), "do", cli, None)
+    request = await hub._prepare_request(_entry(parent), "do", cli, resume_session)
     assert request.claude_snapshot_off is expected
-    assert MEMORY not in (request.append_system_prompt or "")
+    assert request.append_system_prompt == (MEMORY if resume_session is None or expected else None)
 
 
 async def test_task_hub_default_mode_comes_from_its_own_setting(tmp_path: Path) -> None:

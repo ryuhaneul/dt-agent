@@ -161,7 +161,7 @@ Important model-selector behavior:
 ## Injection paths (`injection.py`)
 
 Shared helper `_inject_prompt(...)` backs public `Orchestrator.inject_prompt(...)`.
-A non-isolated injection continues the user's active session, so its appended prompt is assembled like a normal conversation turn (`build_append_prompt`; for Claude with the snapshot off: MAINMEMORY, roster and file blocks every turn, plus the snapshot flag; a call without an active session starts a new session and carries MAINMEMORY). An isolated injection (a separate session) keeps the file blocks only and gets just the flag. Inter-agent turns and background tasks also only get the flag; their append policy is unchanged.
+A non-isolated injection continues the user's active session, so its appended prompt is assembled like a normal conversation turn (`build_append_prompt`; for Claude with the snapshot off: MAINMEMORY, roster and file blocks every turn, plus the snapshot flag; a call without an active session starts a new session and carries MAINMEMORY). An isolated injection (a separate session) keeps the file blocks only and gets just the flag. Inter-agent turns also only get the flag; their append policy is unchanged. Background tasks attach the creating agent's MAINMEMORY before the file blocks on new sessions for every provider and on resumed Claude sessions with snapshot refresh active, without the roster. MAINMEMORY is taken only from registered agent paths.
 `MessageBus` adapters turn asynchronous inter-agent results and task
 results/questions into injection prompts. The removed
 `handle_async_interagent_result`, `handle_task_result` and `handle_task_question`
