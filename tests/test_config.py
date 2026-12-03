@@ -283,6 +283,11 @@ def test_memory_compaction_rejects_negative_preserve_recency_days() -> None:
         MemoryCompactionConfig(preserve_recency_days=-1)
 
 
+def test_memory_compaction_is_off_by_default() -> None:
+    """MAINMEMORY.md is essentials plus an index; nothing rewrites it unless asked."""
+    assert MemoryCompactionConfig().enabled is False
+
+
 def test_memory_compaction_rejects_target_gt_trigger() -> None:
     """``target_lines`` must not exceed ``trigger_lines`` (compaction no-op)."""
     with pytest.raises(ValidationError, match="target_lines"):

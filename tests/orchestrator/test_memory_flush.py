@@ -116,7 +116,7 @@ async def test_memory_flusher_runs_compaction_when_file_exceeds_threshold(
     flusher, cli = _make_flusher(
         tmp_path,
         mainmemory_lines=80,
-        compact_cfg=MemoryCompactionConfig(trigger_lines=70, target_lines=40),
+        compact_cfg=MemoryCompactionConfig(enabled=True, trigger_lines=70, target_lines=40),
     )
     key = SessionKey(chat_id=101)
     session = _session_with_id("sess-abc")
@@ -141,8 +141,21 @@ async def test_memory_flusher_skips_compaction_when_file_under_threshold(
     flusher, cli = _make_flusher(
         tmp_path,
         mainmemory_lines=10,
-        compact_cfg=MemoryCompactionConfig(trigger_lines=70),
+        compact_cfg=MemoryCompactionConfig(enabled=True, trigger_lines=70),
     )
+    key = SessionKey(chat_id=101)
+    session = _session_with_id("sess-abc")
+
+    flusher.mark_boundary(key)
+    await flusher.maybe_flush(key, session)
+
+    assert cli.execute.await_count == 1
+    assert cli.execute.await_args[0][0].process_label == "memory_flush"
+
+
+async def test_memory_flusher_does_not_compact_by_default(tmp_path: Path) -> None:
+    """Default config -> a long MAINMEMORY.md is flushed but not rewritten."""
+    flusher, cli = _make_flusher(tmp_path, mainmemory_lines=200)
     key = SessionKey(chat_id=101)
     session = _session_with_id("sess-abc")
 
@@ -176,6 +189,7 @@ async def test_memory_flusher_falls_back_on_bad_prompt_placeholder(
 ) -> None:
     """Unknown compaction prompt placeholders fall back to the default without suppressing the reply."""
     bogus_cfg = MemoryCompactionConfig(
+        enabled=True,
         trigger_lines=70,
         target_lines=40,
         prompt="## COMPACT\nrewrite memory {memroy_typo} to {target_lines} lines.",

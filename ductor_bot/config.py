@@ -245,7 +245,9 @@ class MemoryLintConfig(BaseModel):
 class MemoryCompactionConfig(BaseModel):
     """Settings for LLM-driven memory compaction (#80)."""
 
-    enabled: bool = True
+    # Off unless asked for: MAINMEMORY.md holds essentials plus an index, not a dated log to
+    # rewrite, and memory lint reports when it grows too long.
+    enabled: bool = False
     trigger_lines: int = Field(default=70, ge=1)
     target_lines: int = Field(default=40, ge=1)
     # ``0`` disables the "preserve recent entries verbatim" guard.

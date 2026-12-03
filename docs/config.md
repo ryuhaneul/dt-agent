@@ -497,7 +497,7 @@ Runtime behavior:
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `enabled` | `bool` | `true` | Enables LLM-driven compaction after a flush when file size threshold is exceeded |
+| `enabled` | `bool` | `false` | Enables LLM-driven compaction after a flush when file size threshold is exceeded. Off by default: `MAINMEMORY.md` holds essentials plus an index, and memory lint reports when it grows too long |
 | `trigger_lines` | `int` | `70` | `MAINMEMORY.md` line-count threshold that makes compaction eligible |
 | `target_lines` | `int` | `40` | Target post-compaction size used in the prompt template |
 | `preserve_recency_days` | `int` | `14` | Recent entries to preserve verbatim during compaction |

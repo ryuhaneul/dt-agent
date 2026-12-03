@@ -84,7 +84,7 @@ top-level key.
 | `memory_lint.model` | `str or null` | `null` | hot | Model for the lint turn; without `provider` the provider follows the model. Validated like a cron job's `model` |
 | `memory_lint.reasoning_effort` | `str or null` | `null` | hot | Reasoning effort for the lint turn; validated like a cron job's |
 | `memory_compaction` | `MemoryCompactionConfig` | `(nested keys below)` | restart | LLM-driven `MAINMEMORY.md` compaction policy |
-| `memory_compaction.enabled` | `bool` | `true` | restart | Enables LLM-driven compaction after a flush when file size threshold is exceeded |
+| `memory_compaction.enabled` | `bool` | `false` | restart | Enables LLM-driven compaction after a flush when file size threshold is exceeded. Off by default: `MAINMEMORY.md` holds essentials plus an index, and memory lint reports when it grows too long |
 | `memory_compaction.trigger_lines` | `int` | `70` | restart | `MAINMEMORY.md` line-count threshold that makes compaction eligible |
 | `memory_compaction.target_lines` | `int` | `40` | restart | Target post-compaction size used in the prompt template |
 | `memory_compaction.preserve_recency_days` | `int` | `14` | restart | Recent entries to preserve verbatim during compaction |
