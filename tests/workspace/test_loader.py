@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from ductor_bot.workspace.loader import (
     build_appended_files_block,
     read_file,
@@ -22,10 +24,11 @@ def _make_paths(tmp_path: Path) -> DuctorPaths:
 # -- read_file --
 
 
-def test_read_existing_file(tmp_path: Path) -> None:
+def test_read_existing_file(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     f = tmp_path / "test.md"
     f.write_text("Hello world")
     assert read_file(f) == "Hello world"
+    assert not caplog.records
 
 
 def test_read_nonexistent_file(tmp_path: Path) -> None:
@@ -36,6 +39,17 @@ def test_read_empty_file(tmp_path: Path) -> None:
     f = tmp_path / "empty.md"
     f.write_text("")
     assert read_file(f) == ""
+
+
+def test_read_file_replaces_bytes_that_are_not_utf8(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    f = tmp_path / "damaged.md"
+    f.write_bytes(b"kept \xff\xfe\r\nnext line")
+    assert read_file(f) == "kept " + chr(0xFFFD) * 2 + "\nnext line"
+    warnings = [record for record in caplog.records if record.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert str(f) in warnings[0].getMessage()
 
 
 # -- read_mainmemory --

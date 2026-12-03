@@ -12,9 +12,18 @@ logger = logging.getLogger(__name__)
 
 
 def read_file(path: Path) -> str | None:
-    """Read a file, returning None if it does not exist or cannot be read."""
+    """Read a file, returning None if it does not exist or cannot be read.
+
+    Bytes that are not valid UTF-8 are replaced, with a warning, instead of failing the read:
+    one damaged character in MAINMEMORY.md or a persona file must not fail every turn and task
+    that carries the file.
+    """
     try:
-        return path.read_text(encoding="utf-8")
+        try:
+            return path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            logger.warning("File is not valid UTF-8, undecodable bytes replaced: %s", path)
+            return path.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return None
     except OSError:

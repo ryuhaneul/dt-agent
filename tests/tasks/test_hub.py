@@ -1474,6 +1474,19 @@ class TestAppendMainmemory:
         expected = f"{memory}\n\nDev persona." if memory and memory.strip() else "Dev persona."
         assert request.append_system_prompt == expected
 
+    async def test_memory_with_bytes_that_are_not_utf8_is_still_attached(
+        self, registry: TaskRegistry, tmp_path: Path
+    ) -> None:
+        paths = DuctorPaths(ductor_home=tmp_path / "main")
+        paths.mainmemory_path.parent.mkdir(parents=True)
+        paths.mainmemory_path.write_bytes(b"Main memory \xff.")
+        cli = _make_cli_service()
+        hub = TaskHub(registry, paths, cli_service=cli, config=_make_config())
+        hub.set_agent_paths("main", paths)
+        entry = TaskEntry("t1", 42, "main", "T", "go", "claude", "opus", "running")
+        request = await hub._prepare_request(entry, "go", cli, None)
+        assert request.append_system_prompt == "Main memory " + chr(0xFFFD) + "."
+
     async def test_unregistered_parent_uses_only_fallback_files(
         self, registry: TaskRegistry, tmp_path: Path
     ) -> None:
