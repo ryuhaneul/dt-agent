@@ -18,7 +18,7 @@ from typing import Any
 
 from ductor_bot.chat_log.history import Entry, HistoryStore
 from ductor_bot.chat_log.ids import history_filename, to_tid
-from ductor_bot.config import AgentConfig
+from ductor_bot.config import AgentConfig, MemoryReflectionConfig
 from ductor_bot.heartbeat.models import HeartbeatStatus
 from ductor_bot.infra.atomic_io import atomic_text_save
 from ductor_bot.infra.file_lock import exclusive_file_lock
@@ -57,6 +57,31 @@ _HOOK_SUFFIXES = tuple(
         hooks.DELEGATION_BRIEF,
         hooks.DELEGATION_REMINDER,
     )
+)
+# Every default memory_reflection.prompt so far, newest first. Transcripts written with one of
+# them must import clean whatever prompt is configured now. When the default changes, add the
+# text it replaces.
+_DEFAULT_REFLECTION_PROMPTS = (
+    MemoryReflectionConfig().prompt,
+    (
+        "## MEMORY REFLECTION\n"
+        "Review the last several messages in this conversation.\n"
+        "Check: were there any new decisions, corrections, error solutions, user "
+        "preferences, or important facts that you did NOT yet write to memory?\n"
+        "If yes -- update memory_system/MAINMEMORY.md. "
+        "Report memory saves, edits, or deletions in this reply: "
+        "one line naming files and changes. "
+        "Reads need no report.\n"
+        "If everything is already recorded -- do nothing."
+    ),
+    (
+        "## MEMORY REFLECTION\n"
+        "Review the last several messages in this conversation.\n"
+        "Check: were there any new decisions, corrections, error solutions, user "
+        "preferences, or important facts that you did NOT yet write to memory?\n"
+        "If yes -- update memory_system/MAINMEMORY.md silently.\n"
+        "If everything is already recorded -- do nothing."
+    ),
 )
 _CODE_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
@@ -147,9 +172,9 @@ class TranscriptImporter:
 
     def _clean_user(self, text: str) -> tuple[str | None, str | None]:
         text = without_queue_context(text)
-        prompt = self.config.memory_reflection.prompt
-        suffix = "\n\n" + prompt
-        while prompt and text.endswith(suffix):
+        prompts = (self.config.memory_reflection.prompt, *_DEFAULT_REFLECTION_PROMPTS)
+        suffixes = tuple("\n\n" + prompt for prompt in prompts if prompt)
+        while suffix := next((suffix for suffix in suffixes if text.endswith(suffix)), ""):
             text = text.removesuffix(suffix)
         text = _without_hook_suffix(text).strip()
         ack = self._heartbeats.get(text)

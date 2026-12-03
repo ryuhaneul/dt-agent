@@ -1151,9 +1151,37 @@ def test_import_preserves_user_content_near_hook_boundaries(setup_import, body) 
     assert importer._clean_user(body + "\n\n## TASK REMINDER\nFramework text.") == (body, None)
 
 
+# The default memory_reflection.prompt of the first release.
+FIRST_REFLECTION_PROMPT = (
+    "## MEMORY REFLECTION\n"
+    "Review the last several messages in this conversation.\n"
+    "Check: were there any new decisions, corrections, error solutions, user "
+    "preferences, or important facts that you did NOT yet write to memory?\n"
+    "If yes -- update memory_system/MAINMEMORY.md silently.\n"
+    "If everything is already recorded -- do nothing."
+)
+# The default that followed it, until the default pointed at topic files.
+EARLIER_REFLECTION_PROMPT = (
+    "## MEMORY REFLECTION\n"
+    "Review the last several messages in this conversation.\n"
+    "Check: were there any new decisions, corrections, error solutions, user "
+    "preferences, or important facts that you did NOT yet write to memory?\n"
+    "If yes -- update memory_system/MAINMEMORY.md. "
+    "Report memory saves, edits, or deletions in this reply: one line naming files and changes. "
+    "Reads need no report.\n"
+    "If everything is already recorded -- do nothing."
+)
+
+
 @pytest.mark.parametrize("suffix", [
     hooks.MAINMEMORY_REMINDER.suffix,
     hooks.MAINMEMORY_REMINDER.suffix + "\n\n" + hooks.DELEGATION_REMINDER.suffix,
+    EARLIER_REFLECTION_PROMPT,
+    EARLIER_REFLECTION_PROMPT + "\n\nSynthetic reflection",
+    "Synthetic reflection\n\n" + EARLIER_REFLECTION_PROMPT,
+    FIRST_REFLECTION_PROMPT,
+    hooks.MAINMEMORY_REMINDER.suffix + "\n\n" + FIRST_REFLECTION_PROMPT,
+    AgentConfig().memory_reflection.prompt,
 ])
 def test_import_strips_hooks_after_unclosed_fence(setup_import, suffix) -> None:
     paths, config = setup_import

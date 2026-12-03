@@ -243,6 +243,13 @@ def test_memory_reflection_rejects_negative_every_n_messages() -> None:
         MemoryReflectionConfig(every_n_messages=-5)
 
 
+def test_memory_reflection_default_prompt_points_at_topic_files() -> None:
+    """The default saves details in topic files, as the memory check hook asks."""
+    prompt = MemoryReflectionConfig().prompt
+    assert "update memory_system/MAINMEMORY.md" not in prompt
+    assert "topic files under memory_system/" in prompt
+
+
 def test_memory_flush_rejects_negative_dedup_seconds() -> None:
     """``dedup_seconds`` accepts 0 (no window) but rejects negative values."""
     with pytest.raises(ValidationError, match="dedup_seconds"):
