@@ -382,6 +382,15 @@ class OutputEncodingTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix='ductorverify-encoding-')
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        # Onboarding writes .env beside the script, so run a copy: never the checkout itself.
+        self.repo = self.root / 'repo'
+        (self.repo / 'scripts').mkdir(parents=True)
+        shutil.copy2(ROOT / 'scripts/onboard.py', self.repo / 'scripts/onboard.py')
+        shutil.copy2(ROOT / 'config.example.json', self.repo / 'config.example.json')
+        shutil.copytree(ROOT / 'ductor_bot/i18n', self.repo / 'ductor_bot/i18n')
+        for filename in ('__init__.py', 'home.py'):
+            shutil.copy2(ROOT / 'ductor_bot' / filename, self.repo / 'ductor_bot' / filename)
+        shutil.copytree(MESSAGES, self.repo / 'scripts/onboard_i18n')
         self.token = self.root / 'token'
         self.token.write_text('123:NOT_A_REAL_TOKEN')
         self.base = {k: v for k, v in os.environ.items()
@@ -391,7 +400,7 @@ class OutputEncodingTests(unittest.TestCase):
 
     def run_onboard(self, *options, environment):
         shutil.rmtree(self.root / 'home', ignore_errors=True)
-        command = [sys.executable, str(ROOT / 'scripts/onboard.py'), '--no-prompt',
+        command = [sys.executable, str(self.repo / 'scripts/onboard.py'), '--no-prompt',
                    '--home', str(self.root / 'home'), '--allowed-users', '123', '--tz', 'UTC',
                    '--transport', 'none', '--telegram-token-file', str(self.token), *options]
         return subprocess.run(command, env={**self.base, **environment}, capture_output=True)
@@ -420,6 +429,7 @@ class OutputEncodingTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(result.stdout.decode('euc_kr').startswith(
             said('ko', 'out_language', language='ko')))
+        self.assertTrue((self.repo / '.env').is_file())
 
     def test_errors_and_questions_are_safe_too(self):
         self.token.write_text('123:BAD TOKEN')
