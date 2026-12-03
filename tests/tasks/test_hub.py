@@ -1419,7 +1419,7 @@ class TestAppendSystemPromptFiles:
             chat_id=42, prompt="go", message_id=1, thread_id=None, parent_agent="dev", name="T"
         )
         hub.submit(submit)
-        await asyncio.sleep(0.1)
+        await _wait_for(lambda: cli.execute.await_count)
 
         await hub.shutdown()
         request = cli.execute.await_args.args[0]
