@@ -43,6 +43,7 @@ class _Slots:
         if self.in_use < self.capacity and not self.waiters:
             self.in_use += 1
             return
+        owner.waited = True
         future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self.waiters.append(future)
         owner.slot_future = future
@@ -87,6 +88,7 @@ class Reservation:
     released: bool = False
     cancelled: bool = False
     slot_future: asyncio.Future[None] | None = None
+    waited: bool = False
 
     @property
     def queued(self) -> bool:
@@ -96,6 +98,8 @@ class Reservation:
     async def admit(self) -> None:
         """Wait for the session turn, then for an execution slot. Raises on cancellation."""
         try:
+            if not self.turn.is_set():
+                self.waited = True
             await self.turn.wait()
             if self.cancelled:
                 raise GateCancelled  # noqa: TRY301 -- control flow of this single method

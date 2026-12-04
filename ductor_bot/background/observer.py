@@ -275,7 +275,8 @@ class BackgroundObserver:
             await reservation.admit()
         except GateCancelled:
             return False
-        add_input_wait(time.monotonic() - waited_from)
+        if reservation.waited:
+            add_input_wait(time.monotonic() - waited_from)
         if self._sessions is None:
             return True
         ns = self._sessions.get(bg_task.chat_id, bg_task.session_name)

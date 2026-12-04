@@ -258,3 +258,50 @@ def test_limit_is_at_least_one() -> None:
     registry = SessionGateRegistry(4)
     registry.set_max_parallel(-3)
     assert registry.max_parallel == 1
+
+
+@pytest.mark.parametrize(
+    "case", ["immediate", "turn", "former_queue", "slot", "cancel_wait", "cancel_before", "context"]
+)
+async def test_reservation_waited(case: str) -> None:
+    registry = SessionGateRegistry(max_parallel=1)
+    loop = asyncio.get_running_loop()
+    holder = None
+    if case == "slot":
+        reservation = registry.reserve("agent", 1, "s")
+        assert not reservation.queued
+        holder = registry.reserve("agent", 1, "other")
+        await holder.admit()
+    elif case in {"turn", "former_queue", "cancel_wait", "cancel_before", "context"}:
+        holder = registry.reserve("agent", 1, "s")
+        await holder.admit()
+        reservation = registry.reserve("agent", 1, "s")
+        assert reservation.queued
+    else:
+        reservation = registry.reserve("agent", 1, "s")
+
+    try:
+        if case == "former_queue":
+            holder.release()
+            assert reservation.queued
+        elif case == "cancel_before":
+            reservation.cancel()
+        elif case == "cancel_wait":
+            loop.call_soon(reservation.cancel)
+        elif holder is not None:
+            loop.call_soon(holder.release)
+
+        if case.startswith("cancel"):
+            with pytest.raises(GateCancelled):
+                await reservation.admit()
+        elif case == "context":
+            async with reservation:
+                assert reservation.waited
+        else:
+            await reservation.admit()
+        assert reservation.waited is (case in {"turn", "slot", "cancel_wait", "context"})
+    finally:
+        reservation.release()
+        if holder is not None:
+            holder.release()
+    assert _clean(registry)

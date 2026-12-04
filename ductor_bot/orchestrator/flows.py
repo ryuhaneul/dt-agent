@@ -978,7 +978,8 @@ async def _run_named_gated(
     except GateCancelled:
         return OrchestratorResult(text=t("session.ended", name=session_name))
     try:
-        add_input_wait(time.monotonic() - waited_from)
+        if reservation.waited:
+            add_input_wait(time.monotonic() - waited_from)
         if (problem := _named_session_problem(orch, key, session_name)) is not None:
             return problem
         return await turn(False)  # noqa: FBT003

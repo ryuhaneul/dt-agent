@@ -726,7 +726,8 @@ class InterAgentBus:
             reservation.admit(),
             timeout=max(0, deadline - asyncio.get_running_loop().time()),
         )
-        add_input_wait(time.monotonic() - waited_from)
+        if reservation.waited:
+            add_input_wait(time.monotonic() - waited_from)
         return reservation.queued, reservation.ahead
 
     @staticmethod
@@ -942,7 +943,8 @@ class InterAgentBus:
                     )
                 )
                 return
-            add_input_wait(waited)
+            if reservation.waited:
+                add_input_wait(waited)
             deadline = asyncio.get_running_loop().time() + _ASYNC_TIMEOUT
 
             kwargs: dict[str, object] = _lane_kwargs(task.lane)

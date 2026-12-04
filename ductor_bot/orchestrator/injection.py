@@ -551,7 +551,8 @@ async def handle_interagent_message(  # noqa: PLR0913
     )
     waited_from = time.monotonic()
     async with reservation:
-        add_input_wait(time.monotonic() - waited_from)
+        if reservation.waited:
+            add_input_wait(time.monotonic() - waited_from)
         return await _interagent_session_turn(*args, **options)
 
 

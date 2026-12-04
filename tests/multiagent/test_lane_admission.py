@@ -677,3 +677,90 @@ async def test_bus_hands_a_question_the_admission_factory_explicitly(tmp_path: P
     seen.clear()
     await bus.send("main", "worker", "\nx\n")  # a plain request reserves in the bus itself
     assert "admission" not in seen
+
+
+@pytest.mark.parametrize("route", ["sync", "async", "injection"])
+@pytest.mark.parametrize(
+    ("duration", "blocked", "prior", "expected"),
+    [
+        (0.005, False, None, ""),
+        (0.0001, True, None, "[Waited: 0s]"),
+        (1.5, False, 5, "[Waited: 5s]"),
+    ],
+)
+async def test_admission_receipt_waited(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+    duration: float,
+    blocked: bool,
+    prior: float | None,
+    expected: str,
+) -> None:
+    from types import SimpleNamespace
+
+    from ductor_bot.infra.input_context import current_input_context, received_at
+    from ductor_bot.multiagent.session_gate import Reservation
+
+    bus, rec, orchs, _ = _make(tmp_path)
+    holder = None
+    session = interagent_session_name("main", 0, None, "x")
+    if blocked:
+        holder = bus._reserve("worker", session)
+        await holder.admit()
+    reservation = bus._reserve("worker", session)
+    now = 10.0
+    original = Reservation.admit
+
+    async def admit(self):
+        nonlocal now
+        if self is reservation and holder is not None:
+            asyncio.get_running_loop().call_soon(holder.release)
+        await original(self)
+        if self is reservation:
+            now += duration
+
+    monkeypatch.setattr(Reservation, "admit", admit)
+    module = injection if route == "injection" else bus_module
+    monkeypatch.setattr(module, "time", SimpleNamespace(time=time.time, monotonic=lambda: now))
+    contexts = []
+
+    async def execute(request):
+        contexts.append(request.received_context)
+        return await rec.execute(request)
+
+    monkeypatch.setattr(orchs["worker"]._cli_service, "execute", execute)
+    try:
+        with received_at(100, waited_seconds=prior):
+            if route == "sync":
+                await bus._enter_sync(reservation, asyncio.get_running_loop().time() + 5)
+                contexts.append(current_input_context("UTC"))
+            elif route == "async":
+                task = bus_module.AsyncInterAgentTask(
+                    "test",
+                    "main",
+                    "worker",
+                    "\nmessage\n",
+                    lane="x",
+                    reservation=reservation,
+                    silent=True,
+                )
+                await bus._execute_async(task)
+            else:
+                await injection.handle_interagent_message(
+                    orchs["worker"],
+                    "main",
+                    "\nmessage\n",
+                    lane="x",
+                    admission=lambda *_: reservation,
+                )
+        assert len(contexts) == 1
+        assert contexts[0] is not None
+        if expected:
+            assert contexts[0].endswith(expected)
+        else:
+            assert "[Waited" not in contexts[0]
+    finally:
+        reservation.release()
+        if holder is not None:
+            holder.release()

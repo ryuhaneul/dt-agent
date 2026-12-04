@@ -90,8 +90,11 @@ def mark_input_waiting() -> None:
 def add_input_wait(seconds: float) -> None:
     """Add a measured wait (for example in an inter-agent session queue) to this input's Waited."""
     receipt = _receipt.get()
-    if receipt is not None and seconds >= 0.001:
-        _receipt.set(replace(receipt, waited_seconds=(receipt.waited_seconds or 0.0) + seconds))
+    # The caller determines whether the input actually waited.
+    if receipt is not None:
+        _receipt.set(
+            replace(receipt, waited_seconds=(receipt.waited_seconds or 0.0) + max(0.0, seconds))
+        )
 
 
 # A message that reached the bot this much later than it was sent also shows its send time.

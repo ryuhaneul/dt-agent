@@ -869,3 +869,76 @@ async def test_ending_a_session_stops_both_process_labels(orch: Orchestrator) ->
     orch._process_registry.kill_by_label = kill  # type: ignore[method-assign]
     await orch.end_named_session(CHAT, ns.name)
     assert killed == [f"ns:{ns.name}", f"interagent:{ns.name}"]
+
+
+@pytest.mark.parametrize("background", [False, True])
+@pytest.mark.parametrize(
+    ("duration", "blocked", "prior", "expected"),
+    [
+        (0.005, False, None, ""),
+        (0.0001, True, None, "[Waited: 0s]"),
+        (1.5, False, 5, "[Waited: 5s]"),
+    ],
+)
+async def test_named_admission_receipt_waited(
+    orch: Orchestrator,
+    monkeypatch: pytest.MonkeyPatch,
+    background: bool,
+    duration: float,
+    blocked: bool,
+    prior: float | None,
+    expected: str,
+) -> None:
+    import time
+
+    from ductor_bot.background import observer
+    from ductor_bot.infra.input_context import received_at
+    from ductor_bot.multiagent.session_gate import Reservation
+    from ductor_bot.orchestrator import flows
+
+    gates = _gates(orch)
+    ns = _session(orch)
+    holder = None
+    if blocked:
+        holder = gates.reserve("worker", CHAT, ns.name)
+        await holder.admit()
+    now = 10.0
+    original = Reservation.admit
+
+    async def admit(self):
+        nonlocal now
+        if holder is not None:
+            asyncio.get_running_loop().call_soon(holder.release)
+        await original(self)
+        now += duration
+
+    monkeypatch.setattr(Reservation, "admit", admit)
+    module = observer if background else flows
+    monkeypatch.setattr(module, "time", SimpleNamespace(time=time.time, monotonic=lambda: now))
+    contexts = []
+    inner = orch._cli_service.execute
+
+    async def execute(request):
+        contexts.append(request.received_context)
+        return await inner(request)
+
+    monkeypatch.setattr(orch._cli_service, "execute", execute)
+    try:
+        with received_at(100, waited_seconds=prior):
+            if background:
+                bg, results, _ = _bg(orch)
+                orch.submit_named_followup_bg(CHAT, ns.name, "message", 1, None)
+                await _drain(bg)
+                assert results[0].status == "ok"
+            else:
+                reply = await named_session_flow(orch, KEY, ns.name, "message")
+                assert "done message" in reply.text
+        assert len(contexts) == 1
+        assert contexts[0] is not None
+        if expected:
+            assert contexts[0].endswith(expected)
+        else:
+            assert "[Waited" not in contexts[0]
+    finally:
+        if holder is not None:
+            holder.release()
