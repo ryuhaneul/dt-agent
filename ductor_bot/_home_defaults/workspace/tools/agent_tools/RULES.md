@@ -271,7 +271,7 @@ python3 tools/agent_tools/ask_agent.py --lane review "agent-name" "Review the di
 
 - The same lane resumes the same session; a different lane is a separate session. A request without `--lane` uses the normal session (a parent turn's lane is not inherited).
 - Lanes share the recipient's workspace, memory files and provider login. Give each lane its own part of the files (no two lanes editing the same file), tell it to work in its own git worktree, and keep one owner for the final merge and full test run.
-- If the recipient is busy the request waits its turn (FIFO per session, a limit on parallel sessions per agent); the async tool then prints `Queued: N earlier request(s) ...`. A synchronous request to your own current session is rejected.
+- If the recipient is busy the request waits its turn (FIFO per session, a limit on parallel sessions per agent); when a wait is forecast at acceptance, the async tool prints `Queued (forecast at acceptance): N request(s) were ahead; ...`. A synchronous request to your own current session is rejected.
 
 ### Named Sessions for inter-agent work
 

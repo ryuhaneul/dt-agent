@@ -112,3 +112,17 @@ def test_sync_queue_notice(
     assert captured.err == (
         "[Queued: waited for the session turn or an execution slot]\n" if queued else ""
     )
+
+
+@pytest.mark.parametrize("queued", [True, False])
+def test_async_queue_notice_is_a_forecast(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], queued: bool
+) -> None:
+    reply = {"queued": queued, "ahead": 2 if queued else 0}
+    _run(monkeypatch, "ask_agent_async", ["worker", "do it"], reply=reply)
+    out = capsys.readouterr().out
+    notice = (
+        "Queued (forecast at acceptance): 2 request(s) were ahead; the task may start after them."
+    )
+    assert (notice in out) == queued
+    assert ("Queued" in out) == queued

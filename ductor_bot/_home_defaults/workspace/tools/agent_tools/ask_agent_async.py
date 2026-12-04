@@ -181,8 +181,8 @@ def main() -> None:
         )
         if result.get("queued"):
             print(
-                f"Queued: {result.get('ahead', 0)} earlier request(s) must finish first; "
-                "the task starts after them."
+                f"Queued (forecast at acceptance): {result.get('ahead', 0)} request(s) were ahead; "
+                "the task may start after them."
             )
     else:
         print(_receipt_line(result), file=sys.stderr)
