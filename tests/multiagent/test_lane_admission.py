@@ -566,17 +566,101 @@ async def test_sync_reply_reports_that_it_queued(tmp_path: Path) -> None:
     _send(bus, "busy", lane="x")
     await _until(lambda: "start:busy" in rec.events)
     waiting = asyncio.create_task(bus.send("main", "worker", "\nsync\n", lane="x"))
-    await _until(
-        lambda: (
-            bus._gates.pending("worker", 12345, interagent_session_name("main", 0, None, "x")) == 2
-        )
-    )
+    key = ("worker", 12345, interagent_session_name("main", 0, None, "x"))
+    await _until(lambda: len(bus._gates._queues[key]) == 2 and bus._gates._queues[key][-1].waited)
     rec.gate("busy").set()
     reply = await asyncio.wait_for(waiting, 2)
     assert (reply.queued, reply.ahead) == (True, 1)
     solo = await bus.send("main", "worker", "\nsolo\n", lane="y")
     assert (solo.queued, solo.ahead) == (False, 0)
     await _all_done(bus)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("predecessor_finished", (False, 0)),
+        ("other_session_first", (True, 0)),
+        ("capacity_reduced", (True, 0)),
+        ("one_predecessor_left", (True, 2)),
+    ],
+)
+async def test_sync_reply_reports_actual_admission_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str, expected: tuple[bool, int]
+) -> None:
+    from ductor_bot.infra.input_context import received_at
+
+    bus, rec, orchs, _ = _make(tmp_path, max_parallel=2 if scenario == "capacity_reduced" else 1)
+    preparing = asyncio.Event()
+    prepared = asyncio.Event()
+    original_capture = bus._capture_delegation
+    contexts = []
+
+    async def capture(*args):
+        if args[4].strip() == "target":
+            preparing.set()
+            await prepared.wait()
+        return await original_capture(*args)
+
+    async def execute(request):
+        if "\ntarget\n" in request.prompt:
+            contexts.append(request.received_context)
+        return await rec.execute(request)
+
+    monkeypatch.setattr(bus, "_capture_delegation", capture)
+    monkeypatch.setattr(orchs["worker"]._cli_service, "execute", execute)
+    tasks = []
+
+    def send(text, lane):
+        task = asyncio.create_task(bus.send("main", "worker", f"\n{text}\n", lane=lane))
+        tasks.append(task)
+        return task
+
+    key = ("worker", 12345, interagent_session_name("main", 0, None, "x"))
+    try:
+        rec.gate("first")
+        rec.gate("second")
+        if scenario != "other_session_first":
+            first = send("first", "other" if scenario == "capacity_reduced" else "x")
+            await _until(lambda: "start:first" in rec.events)
+        if scenario == "one_predecessor_left":
+            send("second", "x")
+            await _until(
+                lambda: len(bus._gates._queues[key]) == 2 and bus._gates._queues[key][-1].waited
+            )
+        with received_at(100):
+            target = send("target", "x")
+        await asyncio.wait_for(preparing.wait(), 2)
+        reservation = bus._gates._queues[key][-1]
+        if scenario in ("predecessor_finished", "one_predecessor_left"):
+            rec.gate("first").set()
+            assert (await asyncio.wait_for(first, 2)).success
+            if scenario == "one_predecessor_left":
+                await _until(lambda: "start:second" in rec.events)
+        elif scenario == "other_session_first":
+            first = send("first", "other")
+            await _until(lambda: "start:first" in rec.events)
+        else:
+            bus._gates.set_agent_limit("worker", 1)
+
+        prepared.set()
+        if expected[0]:
+            await _until(lambda: reservation.waited)
+        rec.gate("first").set()
+        rec.gate("second").set()
+        reply = await asyncio.wait_for(target, 2)
+        assert reply.success
+        assert len(contexts) == 1
+        assert contexts[0] is not None
+        assert ("Waited" in contexts[0]) == expected[0]
+        assert (reply.queued, reply.ahead) == expected
+        await asyncio.gather(*tasks)
+        assert _clean(bus)
+    finally:
+        prepared.set()
+        rec.gate("first").set()
+        rec.gate("second").set()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 # -- questions: reserve only for the Named-session fallback -----------------------------------

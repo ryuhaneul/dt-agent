@@ -147,8 +147,7 @@ def main() -> None:
         print(_receipt_line(result))
         if result.get("queued"):
             print(
-                f"[Queued: waited behind {result.get('ahead', 0)} earlier request(s) "
-                "for this session]",
+                "[Queued: waited for the session turn or an execution slot]",
                 file=sys.stderr,
             )
         print(result.get("text", ""))

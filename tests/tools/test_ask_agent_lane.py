@@ -30,7 +30,7 @@ _ENV = (
 
 
 def _run(
-    monkeypatch: pytest.MonkeyPatch, tool: str, argv: list[str]
+    monkeypatch: pytest.MonkeyPatch, tool: str, argv: list[str], *, reply: dict | None = None
 ) -> tuple[dict[str, object], str]:
     for key in _ENV:
         monkeypatch.delenv(key, raising=False)
@@ -41,7 +41,7 @@ def _run(
     spec.loader.exec_module(mod)
     response = MagicMock()
     response.__enter__.return_value.read.return_value = json.dumps(
-        {"success": True, "task_id": "t1", "text": "ok"}
+        {"success": True, "task_id": "t1", "text": "ok", **(reply or {})}
     ).encode()
     body: dict[str, object] = {}
     urls: list[str] = []
@@ -100,3 +100,15 @@ def test_lane_without_value_is_a_usage_error(
         _run(monkeypatch, tool, ["--lane"])
     assert exc.value.code == 1
     assert "--lane requires a value" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("queued", "ahead"), [(True, 0), (True, 2), (False, 0)])
+def test_sync_queue_notice(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], queued: bool, ahead: int
+) -> None:
+    _run(monkeypatch, "ask_agent", ["worker", "do it"], reply={"queued": queued, "ahead": ahead})
+    captured = capsys.readouterr()
+    assert "[Queued:" not in captured.out
+    assert captured.err == (
+        "[Queued: waited for the session turn or an execution slot]\n" if queued else ""
+    )

@@ -129,8 +129,8 @@ class InterAgentResponse:
     error: str | None = None
     received_at: float = field(default_factory=_receipt_time)
     received_context: str = ""
-    queued: bool = False  # the request waited behind another one of the same session/limit
-    ahead: int = 0
+    queued: bool = False  # successful sync reply: actually waited for a session turn or slot
+    ahead: int = 0  # estimated requests ahead at reservation, or zero if it did not wait
 
 
 @dataclass(frozen=True, slots=True)
@@ -728,7 +728,8 @@ class InterAgentBus:
         )
         if reservation.waited:
             add_input_wait(time.monotonic() - waited_from)
-        return reservation.queued, reservation.ahead
+            return True, reservation.ahead
+        return False, 0
 
     @staticmethod
     def _leave_sync(reservation: Reservation | None) -> None:
