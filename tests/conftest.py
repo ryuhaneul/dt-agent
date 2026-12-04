@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -14,6 +15,38 @@ import pytest
 from ductor_bot.cli.base import CLIConfig
 from ductor_bot.cli.service import CLIServiceConfig
 from ductor_bot.config import AgentConfig, reset_gemini_models
+
+
+_GC_COLLECTION_INTERVAL = 100
+_gc_was_enabled: bool | None = None
+_tests_since_collection = 0
+
+
+# Full collections take longer as the test process ages and can exceed
+# tests' roughly one-second time budgets. Collect only between tests.
+# Tests that call gc.enable() or gc.disable() must restore the previous state.
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> Iterator[object]:
+    global _gc_was_enabled, _tests_since_collection
+    if _gc_was_enabled is None:
+        _gc_was_enabled = gc.isenabled()
+        gc.disable()
+    result = yield
+    _tests_since_collection += 1
+    if _tests_since_collection == _GC_COLLECTION_INTERVAL:
+        _tests_since_collection = 0
+        gc.collect()
+    return result
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    global _gc_was_enabled, _tests_since_collection
+    if _gc_was_enabled is not None:
+        if _gc_was_enabled:
+            gc.enable()
+        gc.collect()
+        _gc_was_enabled = None
+        _tests_since_collection = 0
 
 
 @contextmanager
