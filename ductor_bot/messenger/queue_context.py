@@ -79,13 +79,13 @@ class QueuedMessageLock:
     async def __aenter__(self) -> None:
         started = time.monotonic()
         try:
-            await acquire_input_lock(self._lock)
+            suspended = await acquire_input_lock(self._lock)
         except BaseException:
             self.discard()
             raise
         waited = max(0.0, time.monotonic() - started)
         info = None
-        if (self._waiting or waited >= 0.001) and self._annotate:
+        if (self._waiting or suspended) and self._annotate:
             info = QueueWait(
                 self._sent_at,
                 waited,

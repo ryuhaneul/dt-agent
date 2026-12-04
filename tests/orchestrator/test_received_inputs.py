@@ -1183,3 +1183,97 @@ async def test_pending_uncontended_entry_discard_is_idempotent():
     entry.discard()
     entry.discard()
     assert lock not in qc._waiters and not lock.locked()
+
+
+async def test_acquire_slow_free_lock_does_not_record_wait(clock, monkeypatch):
+    lock = asyncio.Lock()
+    acquire = lock.acquire
+
+    async def slow_acquire():
+        clock[1] += 0.002
+        return await acquire()
+
+    monkeypatch.setattr(lock, "acquire", slow_acquire)
+    with ic.received_at():
+        await ic.acquire_input_lock(lock)
+        assert ic._receipt.get().waited_seconds is None
+        assert ic.current_input_context("Asia/Seoul") == LINE
+    lock.release()
+
+
+async def test_acquire_records_submillisecond_wait(clock):
+    lock = asyncio.Lock()
+    await lock.acquire()
+
+    def release():
+        clock[1] += 0.0005
+        lock.release()
+
+    with ic.received_at():
+        asyncio.get_running_loop().call_soon(release)
+        await ic.acquire_input_lock(lock)
+        assert ic._receipt.get().waited_seconds == pytest.approx(0.0005)
+        assert ic.current_input_context("Asia/Seoul") == LINE + " [Waited: 0s]"
+    lock.release()
+
+
+async def test_acquire_records_fifo_wait_after_unlock(clock):
+    lock = asyncio.Lock()
+    await lock.acquire()
+    pending = asyncio.Event()
+
+    async def predecessor():
+        pending.set()
+        async with lock:
+            clock[1] += 0.0005
+
+    first = asyncio.create_task(predecessor())
+    await pending.wait()
+    lock.release()
+    assert not lock.locked()
+    with ic.received_at():
+        await ic.acquire_input_lock(lock)
+        assert ic._receipt.get().waited_seconds == pytest.approx(0.0005)
+    lock.release()
+    await first
+
+
+async def test_acquire_cancelled_wait_records_elapsed_and_clears_waiting(clock):
+    lock = asyncio.Lock()
+    await lock.acquire()
+    pending = asyncio.Event()
+
+    async def waiter():
+        with ic.received_at():
+            ic.mark_input_waiting()
+            pending.set()
+            with pytest.raises(asyncio.CancelledError):
+                await ic.acquire_input_lock(lock)
+            assert ic._receipt.get().waited_seconds == pytest.approx(0.0005)
+            assert ic._receipt.get().waiting_since is None
+
+    task = asyncio.create_task(waiter())
+    await pending.wait()
+    clock[1] += 0.0005
+    task.cancel()
+    await task
+    assert lock.locked()
+    lock.release()
+    async with lock:
+        assert lock.locked()
+    assert not lock.locked()
+
+
+async def test_acquire_repeated_free_locks_preserve_recorded_wait(clock, monkeypatch):
+    lock = asyncio.Lock()
+    acquire = lock.acquire
+
+    async def slow_acquire():
+        clock[1] += 0.002
+        return await acquire()
+
+    monkeypatch.setattr(lock, "acquire", slow_acquire)
+    with ic.received_at(waited_seconds=3.0):
+        for _ in range(2):
+            async with ic.input_lock(lock):
+                assert ic._receipt.get().waited_seconds == 3.0

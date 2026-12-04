@@ -283,3 +283,55 @@ async def test_cancel_during_indicator_cleans_pending_bookkeeping():
     assert not mw.has_pending(100)
     handler.assert_not_awaited()
     lock.release()
+
+
+async def test_slow_free_lock_has_no_queue_notice(monkeypatch):
+    now = [10.0]
+    monkeypatch.setattr(qc, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    lock = asyncio.Lock()
+    acquire = lock.acquire
+
+    async def slow_acquire():
+        now[0] += 0.002
+        return await acquire()
+
+    monkeypatch.setattr(lock, "acquire", slow_acquire)
+    async with qc.QueuedMessageLock(lock, SENT):
+        assert qc.current_queue_context("UTC") is None
+
+
+async def test_contended_lock_has_queue_notice(monkeypatch):
+    now = [10.0]
+    monkeypatch.setattr(qc, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    lock = asyncio.Lock()
+    await lock.acquire()
+
+    def release():
+        now[0] += 5.0
+        lock.release()
+
+    asyncio.get_running_loop().call_soon(release)
+    async with qc.QueuedMessageLock(lock, SENT):
+        assert "Waited: 5s" in qc.current_queue_context("UTC")
+
+
+async def test_submillisecond_fifo_wait_has_queue_notice(monkeypatch):
+    now = [10.0]
+    monkeypatch.setattr(qc, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    lock = asyncio.Lock()
+    await lock.acquire()
+    pending = asyncio.Event()
+
+    async def predecessor():
+        pending.set()
+        async with lock:
+            now[0] += 0.0005
+
+    first = asyncio.create_task(predecessor())
+    await pending.wait()
+    lock.release()
+    entry = qc.QueuedMessageLock(lock, SENT)
+    assert not entry._waiting
+    async with entry:
+        assert qc.current_queue_context("UTC") is not None
+    await first

@@ -123,20 +123,33 @@ def current_input_context(
     return line
 
 
-async def acquire_input_lock(lock: asyncio.Lock) -> None:
-    """Measure acquisition itself, including FIFO waiters after an unlock."""
+async def acquire_input_lock(lock: asyncio.Lock) -> bool:
+    """Measure acquisition itself, including FIFO waiters after an unlock.
+
+    Only an acquisition that had to wait for the lock adds to the input's wait; returns whether
+    it did.
+    """
     started = time.monotonic()
+    suspended = False
+
+    def mark_suspended() -> None:
+        nonlocal suspended
+        suspended = True
+
+    # An uncontended acquisition returns before this callback can run.
+    handle = asyncio.get_running_loop().call_soon(mark_suspended)
     try:
         await lock.acquire()
     finally:
+        handle.cancel()
         receipt = _receipt.get()
         if receipt is not None:
             elapsed = max(0.0, time.monotonic() - started)
             waited = receipt.waited_seconds
-            # Ignore sub-millisecond acquisition overhead on an uncontended lock.
-            if elapsed >= 0.001:
+            if suspended:
                 waited = (waited or 0.0) + elapsed
             _receipt.set(replace(receipt, waiting_since=None, waited_seconds=waited))
+    return suspended
 
 
 @asynccontextmanager
