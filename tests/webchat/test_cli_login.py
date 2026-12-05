@@ -420,11 +420,10 @@ async def test_probe_fixture_replayed_through_pty(rig, provider):
     make, _, _ = rig
     manager, _ = make(provider, fixture=str(FIXTURES / (provider + ".txt")))
     job = start(manager, provider)
-    await until(lambda: "MASKED_URL" in str(manager.get(job, OWNER)["output"]))
-    result = manager.get(job, OWNER)
     expected = parse_output(provider, (FIXTURES / (provider + ".txt")).read_text())
-    for key in ("urls", "code", "needs_input"):
-        assert result[key] == expected[key]
+    keys = ("urls", "code", "needs_input")
+    # The fixture reaches the reader in pieces: wait for every parsed field, not only the URL.
+    await until(lambda: all(manager.get(job, OWNER)[key] == expected[key] for key in keys))
     manager.cancel(job, OWNER)
     await settled(manager, job)
 

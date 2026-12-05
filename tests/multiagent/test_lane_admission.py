@@ -1719,10 +1719,23 @@ async def test_expired_question_deadline_skips_original_attempt(
 @pytest.mark.parametrize("scenario", ["session", "slot"])
 @pytest.mark.parametrize("deferred", [False, True], ids=["direct", "deferred"])
 async def test_sync_request_cancelled_as_admission_completes(
-    tmp_path: Path, question: bool, scenario: str, deferred: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, question: bool, scenario: str, deferred: bool
 ) -> None:
-    """Cancelled in the admission wait (direct) or in the wait right after it (deferred)."""
-    bus, rec, _, _ = _make(tmp_path, max_parallel=1)
+    """Cancelled in the admission wait (direct) or as the admitted run starts (deferred)."""
+    bus, rec, orchs, _ = _make(tmp_path, max_parallel=1)
+    admitted = asyncio.Event()
+
+    async def hold_before_run(request: object) -> object:
+        # Nothing between the admission and the recipient's run is sure to suspend (on Python
+        # 3.13 a thread hand-off that already finished completes without yielding), so the
+        # deferred case holds the admitted request where its run would start. The cancellation
+        # then travels through the whole path after the admission.
+        admitted.set()
+        await asyncio.Event().wait()
+        return await rec.execute(request)
+
+    if deferred:
+        monkeypatch.setattr(orchs["main"]._cli_service, "execute", hold_before_run)
     if question:
         bus._delegations["r1"] = _question()
     name = interagent_session_name("worker", -777, 5, "ask")
@@ -1750,9 +1763,8 @@ async def test_sync_request_cancelled_as_admission_completes(
         assert (reservation.slot_future is not None) == (scenario == "slot")
         holder.release()
         if deferred:
-            asyncio.get_running_loop().call_soon(task.cancel)
-        else:
-            task.cancel()
+            await _until(admitted.is_set)
+        task.cancel()
         result = await asyncio.gather(task, return_exceptions=True)
         assert (isinstance(result[0], asyncio.CancelledError), rec.calls) == (True, 0)
     finally:
