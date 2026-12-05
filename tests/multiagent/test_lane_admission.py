@@ -935,7 +935,7 @@ async def test_recipient_run_result(
         assert result.success == (not expected)
         assert (result.error or "") == expected
         assert result.session_name == interagent_session_name("main", 0, None, "x")
-        assert ("was stale" in result.provider_switch_notice) == (retry and outcome != "exception")
+        assert ("was stale" in result.provider_switch_notice) == retry
         assert result.result_text == ("" if expected else "done")
     assert execute.await_count == len(responses)
     ns = worker._named_sessions.get(12345, interagent_session_name("main", 0, None, "x"))

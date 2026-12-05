@@ -455,7 +455,7 @@ class TestHandleInteragentMessage:
             "Error processing inter-agent message from 'main' (after stale-session retry)"
         )
         assert raised.value.session_name == "ia-main"
-        assert raised.value.provider_switch_notice == ""
+        assert "was stale" in raised.value.provider_switch_notice
         ns = orch_ia._named_sessions.get(12345, "ia-main")
         assert ns is not None
         assert ns.status == "idle"

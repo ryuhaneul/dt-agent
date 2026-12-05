@@ -711,6 +711,16 @@ async def _interagent_session_turn(  # noqa: PLR0913, PLR0915, PLR0912, C901
         except BaseException:
             _settle(ns)
             raise
+        recovery_notice = (
+            f"Inter-agent session `{ns.name}` was stale "
+            f"(CLI rejected session `{stale_id}`); started a fresh session "
+            f"and retried. This is normal after a CLI update."
+        )
+        provider_switch_notice = (
+            f"{provider_switch_notice}\n{recovery_notice}".strip()
+            if provider_switch_notice
+            else recovery_notice
+        )
         try:
             response = await orch._cli_service.execute(retry_request)
         except asyncio.CancelledError:
@@ -724,16 +734,6 @@ async def _interagent_session_turn(  # noqa: PLR0913, PLR0915, PLR0912, C901
                 session_name=ns.name,
                 provider_switch_notice=provider_switch_notice,
             ) from None
-        recovery_notice = (
-            f"Inter-agent session `{ns.name}` was stale "
-            f"(CLI rejected session `{stale_id}`); started a fresh session "
-            f"and retried. This is normal after a CLI update."
-        )
-        provider_switch_notice = (
-            f"{provider_switch_notice}\n{recovery_notice}".strip()
-            if provider_switch_notice
-            else recovery_notice
-        )
 
     if response and response.session_id:
         orch._named_sessions.update_after_response(
