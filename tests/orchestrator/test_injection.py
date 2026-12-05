@@ -158,3 +158,23 @@ async def test_inject_prompt_returns_stale_partial_output(tmp_path: Path) -> Non
 
     assert await orch.inject_prompt("hi", 12345, "task_result:x") == "partial"
     orch._cli_service.execute.assert_awaited_once()
+
+
+async def test_inject_prompt_returns_nonzero_exit_partial_output(tmp_path: Path) -> None:
+    from ductor_bot.config import AgentConfig
+    from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.session.key import SessionKey
+
+    orch = Orchestrator(
+        AgentConfig(allowed_user_ids=[12345], model="sonnet"), DuctorPaths(tmp_path)
+    )
+    key = SessionKey("tg", 12345)
+    session, _ = await orch._sessions.resolve_session(key, provider="claude", model="sonnet")
+    session.session_id = "source"
+    await orch._sessions.update_session(session)
+    orch._cli_service.execute = AsyncMock(
+        return_value=AgentResponse(result="partial", returncode=1)
+    )
+
+    assert await orch.inject_prompt("hi", 12345, "task_result:x") == "partial"
+    orch._cli_service.execute.assert_awaited_once()

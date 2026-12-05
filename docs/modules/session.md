@@ -126,7 +126,7 @@ Behavior:
 - ordinary inter-agent recipient turns and question fallbacks use `interagent_session_name(sender, source_chat_id, source_topic_id)`; source chat/topic changes produce distinct names
 - synchronous questions to main during async delegation resume the source chat/topic’s current active `SessionManager` session under the shared lock; they are not a new Named Session unless the 60s wait expires or the source cannot be resumed. Verified sync-delegation questions to main are rejected before session creation; unknown-provenance questions retain the separate source-header session; see [question routing](multiagent.md#questions-during-delegation)
 - the separate inter-agent cap is `MAX_INTERAGENT_SESSIONS_PER_CHAT = 32`
-- stale CLI session IDs on those named sessions are retried once with a fresh session after update/cache-clear style failures, unless the result is marked `stale_killed` (a run stopped by stale-process cleanup is reported as failed instead)
+- stale CLI session IDs on those named sessions are retried once with a fresh session after update/cache-clear style failures reported as CLI errors (`is_error`), unless the result is marked `stale_killed` (a run stopped by stale-process cleanup is reported as failed instead)
 
 ## Persistence
 

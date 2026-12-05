@@ -152,7 +152,7 @@ Recovery triggers handled in orchestrator flows:
 
 ### Claude
 
-- non-streaming uses `--output-format json`
+- non-streaming uses `--output-format json`; for a JSON result the parser uses the JSON `is_error` flag and passes the exit code through as `returncode`. Inter-agent Named-session runs and delegation questions answered in the original session report a nonzero integer exit code without an error flag as failure. Other consumers and streaming retain their existing failure classification; some still do not report failure based on the exit code alone.
 - streaming uses `--output-format stream-json`
 - respects `--max-turns`, `--max-budget-usd`, `--effort`, session resume/continue
 - configured `claude_accounts` enable rate-limit rotation with bot-home cooldowns shared across project and title calls; account order and user timezone changes apply on reload. A rejection reported as a five-hour or weekly limit cools the entire slot. Other reported limit types cool only the requested model. If the CLI reports no limit type, an active cooldown for that model is refreshed if present. Otherwise the cooldown applies to the entire slot

@@ -42,6 +42,7 @@ from ductor_bot.workspace.loader import build_appended_files_block
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from ductor_bot.cli.types import AgentResponse
     from ductor_bot.orchestrator.core import Orchestrator
 
 logger = logging.getLogger(__name__)
@@ -116,6 +117,22 @@ def _stale_run_reason(result: str) -> str:
     return error
 
 
+def _exit_code_failed(response: AgentResponse) -> bool:
+    return (
+        not response.is_error and isinstance(response.returncode, int) and response.returncode != 0
+    )
+
+
+def _exit_code_run_reason(response: AgentResponse) -> str:
+    error = (
+        f"The recipient's CLI run exited with code {response.returncode} after reporting a result; "
+        "the request may have been partly carried out."
+    )
+    if response.result.strip():
+        error += f" Output before exit: {response.result}"
+    return error
+
+
 async def _inject_prompt(  # noqa: PLR0913
     orch: Orchestrator,
     prompt: str,
@@ -130,6 +147,7 @@ async def _inject_prompt(  # noqa: PLR0913
     broadcast_ref: str = "",
     counts_as_activity: bool = True,
     stale_is_failure: bool = False,
+    exit_code_is_failure: bool = False,
     private_task_question: bool = False,
     autocompact: AutocompactValue | None = None,
 ) -> str:
@@ -197,7 +215,10 @@ async def _inject_prompt(  # noqa: PLR0913
     if active and response:
         # A failed or timed-out turn is stored like any turn, but never as user activity.
         completed = not (
-            response.is_error or response.timed_out or (stale_is_failure and response.stale_killed)
+            response.is_error
+            or response.timed_out
+            or (stale_is_failure and response.stale_killed)
+            or (exit_code_is_failure and _exit_code_failed(response))
         )
         await _update_session(
             orch, active, response, counts_as_activity=counts_as_activity and completed
@@ -205,6 +226,9 @@ async def _inject_prompt(  # noqa: PLR0913
 
     if response and stale_is_failure and response.stale_killed and not response.timed_out:
         raise InjectionIncomplete(_stale_run_reason(response.result))
+
+    if response and exit_code_is_failure and _exit_code_failed(response) and not response.timed_out:
+        raise InjectionIncomplete(_exit_code_run_reason(response))
 
     if response and (response.is_error or response.timed_out):
         # An error or timeout is no reply: do not hand its (usually empty) text on as one.
@@ -392,6 +416,7 @@ async def _answer_async_delegation_question(
             transport=transport,
             session_transport=key.transport,
             stale_is_failure=True,
+            exit_code_is_failure=True,
         )
     finally:
         if acquired:
@@ -737,7 +762,12 @@ async def _interagent_session_turn(  # noqa: PLR0913, PLR0915, PLR0912, C901
         )
     else:
         _settle(ns)
-    if response and (response.timed_out or response.stale_killed or response.is_error):
+    if response and (
+        response.timed_out
+        or response.stale_killed
+        or _exit_code_failed(response)
+        or response.is_error
+    ):
         if response.timed_out:
             error = (
                 "The recipient's CLI run timed out before it produced a reply; "
@@ -745,6 +775,8 @@ async def _interagent_session_turn(  # noqa: PLR0913, PLR0915, PLR0912, C901
             )
         elif response.stale_killed:
             error = _stale_run_reason(response.result)
+        elif _exit_code_failed(response):
+            error = _exit_code_run_reason(response)
         else:
             error = (
                 "The recipient's CLI run ended in an error; "
