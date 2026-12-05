@@ -482,3 +482,20 @@ def test_customized_git_shell_helper_is_preserved_with_warning(tmp_path, caplog,
     assert "Git credential helper left unchanged" in caplog.text
     assert "customized" in caplog.text
     assert "synthetic-user-edit" not in caplog.text
+
+
+def test_github_api_is_deployed_on_install_and_update(temp_workspace, tmp_path):
+    """The bundled helper is seeded on new and existing installations."""
+    home_defaults, existing_home = temp_workspace
+    defaults = Path(__file__).resolve().parents[2] / "ductor_bot/_home_defaults"
+    relative = Path("workspace/tools/github_api.py")
+    new_home = tmp_path / "new_home"
+
+    _walk_and_copy(defaults, new_home)
+    assert (new_home / relative).read_bytes() == (defaults / relative).read_bytes()
+
+    _walk_and_copy(home_defaults, existing_home)
+    assert (existing_home / "workspace" / "tools").is_dir()
+    assert not (existing_home / relative).exists()
+    _walk_and_copy(defaults, existing_home)
+    assert (existing_home / relative).read_bytes() == (defaults / relative).read_bytes()

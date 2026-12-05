@@ -21,7 +21,7 @@ This is the navigation index for workspace tools.
 - memory wiki search / lint -> the `memory_tools/` rules file (`CLAUDE.md`, `AGENTS.md` or `GEMINI.md`)
 - custom user scripts -> `user_tools/CLAUDE.md`
 - web browsing / screenshots -> `browser_tools/CLAUDE.md`
-- GitHub over HTTPS (push with a stored token, git credential helper, one-time codes) -> `github_tools/CLAUDE.md`
+- GitHub over HTTPS (push with a stored token, git credential helper, one-time codes, REST API calls) -> `github_tools/CLAUDE.md`
 
 - secret-store state (no values) -> `python3 tools/secret_tools/secret_status.py`
 
@@ -53,7 +53,7 @@ Two files, by who reads the value:
 
 ## Secrets and master keys
 
-- `secrets.env` may be master-key encrypted; `.env` is separate. Use `load_secrets("KEY")`; never read/source the store directly.
+- `secrets.env` may be master-key encrypted; `.env` is separate. Use `load_secrets("KEY")`; never read/source the store directly. For GitHub REST calls, use `tools/github_api.py` instead of reading the token yourself.
 - Check `python3 tools/secret_tools/secret_status.py` for state and expiry.
 - On `SECRETS_LOCKED`, stop the affected work and ask the owner for `/masterkey unlock` or webchat unlock. Never bypass the lock or search plaintext, backups, process memory or tokens.
 - Never print or save secret values/keys. Never ask for or accept a master key in conversation; input belongs only in `/masterkey` private replies or webchat modals.

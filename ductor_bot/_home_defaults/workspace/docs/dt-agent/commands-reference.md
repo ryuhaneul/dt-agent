@@ -92,7 +92,7 @@ Run from the agent workspace with `python3 tools/<dir>/<script>`; each directory
 | `tools/memory_tools/` | `memory_search.py`, `memory_lint.py`, `memory_parser.py` | Memory wiki search and lint; `memory_search.py --docs` searches this reference |
 | `tools/media_tools/` | `file_info.py`, `list_files.py`, `process_video.py`, `read_document.py`, `transcribe_audio.py` | Received media and documents |
 | `tools/browser_tools/` | `browser.py`, `fill_secret.py` | Browser container control (screenshots, browsing); `fill_secret.py` fills a form field from a stored secret |
-| `tools/github_tools/` | `totp.py` | One-time codes from a stored seed; `tools/git_push.py` and `tools/git_credential_from_ductor_env.sh` push to GitHub over HTTPS with a stored token |
+| `tools/github_tools/` | `totp.py` | One-time codes from a stored seed; `tools/git_push.py` and `tools/git_credential_from_ductor_env.sh` push to GitHub over HTTPS with a stored token; `tools/github_api.py` handles JSON REST calls and is imported, not run as a command |
 | `tools/secret_tools/` | `secret_status.py` | Value-free tool-store state, TTL and remaining time |
 | `tools/user_tools/` | your own scripts | User-owned, never overwritten |
 
