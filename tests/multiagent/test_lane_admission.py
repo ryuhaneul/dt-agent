@@ -944,3 +944,118 @@ async def test_recipient_run_result(
     if isinstance(final, AgentResponse) and final.session_id and scenario != "bus_timeout":
         assert ns.session_id == final.session_id
     assert _clean(bus)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("session", (True, 1)),
+        ("slot", (True, 1)),
+        ("solo", (False, 0)),
+        ("forecast_only", (False, 0)),
+        ("failure", (False, 0)),
+    ],
+)
+async def test_question_fallback_reply_reports_actual_wait(
+    tmp_path: Path, scenario: str, expected: tuple[bool, int]
+) -> None:
+    bus, rec, orchs, _ = _make(tmp_path, max_parallel=1)
+    contexts = []
+    waiting = scenario in {"session", "slot", "failure"}
+    key = ("main", 12345, interagent_session_name("worker", -777, 5, "ask"))
+    other = ("main", 12345, interagent_session_name("worker", -777, 5, "other"))
+
+    async def execute(request):
+        if "\nquestion\n" in request.prompt:
+            contexts.append(request.received_context)
+            if scenario == "failure":
+                return AgentResponse(result="rate limit", is_error=True)
+        return await rec.execute(request)
+
+    orchs["main"]._cli_service.execute = execute
+    rec.gate("delegation")
+    delegation_id = _send(bus, "delegation", chat=-777, topic=5)
+    await _until(lambda: "start:delegation" in rec.events)
+    holder = None
+    question = None
+    try:
+        if waiting or scenario == "forecast_only":
+            holder = bus._gates.reserve(*(key if scenario in {"session", "failure"} else other))
+            if waiting:
+                await holder.admit()
+        rec.gate("question")
+        question = asyncio.create_task(
+            bus.send("worker", "main", "\nquestion\n", delegation_id=delegation_id, lane="ask")
+        )
+        await _until(
+            lambda: (
+                len(bus._gates._queues.get(key, ()))
+                == (2 if scenario in {"session", "failure"} else 1)
+            )
+        )
+        reservation = bus._gates._queues[key][-1]
+        if waiting:
+            await _until(lambda: reservation.waited)
+            assert not reservation.admitted
+            assert (reservation.slot_future is not None) == (scenario == "slot")
+            assert holder is not None
+            holder.release()
+        assert reservation.ahead == (0 if scenario == "solo" else 1)
+        assert reservation.waited == waiting
+        rec.gate("question").set()
+        reply = await asyncio.wait_for(question, 2)
+        assert reply.success == (scenario != "failure")
+        assert len(contexts) == 1
+        assert ("Waited" in (contexts[0] or "")) == waiting
+        assert (reply.queued, reply.ahead) == expected
+        assert reply.ahead == (reservation.ahead if reply.queued else 0)
+    finally:
+        if holder is not None:
+            holder.release()
+        rec.gate("question").set()
+        rec.gate("delegation").set()
+        if question is not None:
+            await asyncio.gather(question, return_exceptions=True)
+        await _all_done(bus)
+    followup = await bus.send(
+        "worker", "main", "\nfollowup\n", chat_id=-777, topic_id=5, lane="ask"
+    )
+    assert followup.success
+    assert _clean(bus)
+    assert bus._gates.stats("main") == (0, 0, 0)
+
+
+async def test_question_original_session_reply_is_not_queued(tmp_path: Path) -> None:
+    from ductor_bot.bus.lock_pool import LockPool
+    from tests.multiagent.test_delegation_context import seed_topic
+
+    bus, rec, orchs, _ = _make(tmp_path)
+    main = orchs["main"]
+    key, _ = await seed_topic(main)
+    main._lock_pool = LockPool()
+    main._cli_service.execute = AsyncMock(return_value=AgentResponse(result="answer"))
+    rec.gate("delegation")
+    delegation_id = bus.send_async(
+        "main",
+        "worker",
+        "\ndelegation\n",
+        opts=AsyncSendOptions(
+            chat_id=key.chat_id,
+            topic_id=key.topic_id,
+            source_session_kind="foreground",
+            silent=True,
+        ),
+    )
+    try:
+        await _until(lambda: "start:delegation" in rec.events)
+        reply = await bus.send("worker", "main", "question", delegation_id=delegation_id)
+        assert reply.success
+        assert reply.text == "answer"
+        assert (reply.queued, reply.ahead) == (False, 0)
+        assert main._named_sessions.list_active(12345) == []
+        assert main._cli_service.execute.call_args.args[0].resume_session == "source-42"
+    finally:
+        rec.gate("delegation").set()
+        await _all_done(bus)
+    assert _clean(bus)
+    assert bus._gates.stats("main") == (0, 0, 0)

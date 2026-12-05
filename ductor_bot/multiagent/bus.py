@@ -537,7 +537,7 @@ class InterAgentBus:
             return {"received_at": stamp, "received_context": context}
 
     @received_input
-    async def send(  # noqa: PLR0913, PLR0911, C901
+    async def send(  # noqa: PLR0913, PLR0911, PLR0915, C901
         self,
         sender: str,
         recipient: str,
@@ -606,6 +606,7 @@ class InterAgentBus:
         # Reserve the place in the recipient's session queue before the first await. A question
         # reserves later (only if it needs a Named session after the original-session answer).
         reservation = None if question else self._reserve(recipient, target_name)
+        question_reservation: Reservation | None = None
         context: DelegationContext | None = None
         deadline = asyncio.get_running_loop().time() + send_timeout
         try:
@@ -613,9 +614,12 @@ class InterAgentBus:
             if question:
                 # A question reserves only if it needs a Named session after the original-session
                 # answer failed: the recipient calls this factory at that point.
-                kwargs["admission"] = lambda session_chat, name: self._gates.reserve(
-                    recipient, session_chat, name
-                )
+                def admit_question(session_chat: int, name: str) -> Reservation:
+                    nonlocal question_reservation
+                    question_reservation = self._gates.reserve(recipient, session_chat, name)
+                    return question_reservation
+
+                kwargs["admission"] = admit_question
                 # Use the dispatch snapshot, not the question's claimed origin.
                 chat_id, topic_id, transport = (
                     question.chat_id,
@@ -662,6 +666,8 @@ class InterAgentBus:
                 recipient,
                 len(result_text),
             )
+            if question_reservation is not None and question_reservation.waited:
+                queued, ahead = True, question_reservation.ahead
             return response(sender=recipient, text=result_text, queued=queued, ahead=ahead)
 
         except TimeoutError:
