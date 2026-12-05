@@ -362,8 +362,9 @@ async def test_recipient_cli_failure_is_persisted_injected_and_counted(tmp_path:
     prompt = message_bus._injector.inject_prompt.await_args.args[0]
     assert "ASYNC INTER-AGENT FAILURE" in prompt
     assert (
-        "Reason: The recipient's CLI run ended in an error; "
-        "the request may have been partly carried out. CLI error: rate limit"
+        "[FAILURE REASON]\nThe recipient's CLI run ended in an error; "
+        "the request may have been partly carried out. CLI error: rate limit\n"
+        "[END FAILURE REASON]"
     ) in prompt
     transport.deliver.assert_awaited_once()
     assert not store.path_for("main", task_id).exists()
