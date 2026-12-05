@@ -675,21 +675,16 @@ def _question(sender: str = "worker") -> DelegationContext:
 async def test_question_answered_in_the_original_session_reserves_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _bus, rec, orchs, _ = _make(tmp_path)
+    bus, rec, _, _ = _make(tmp_path)
     monkeypatch.setattr(
         injection, "_answer_async_delegation_question", AsyncMock(return_value="ans")
     )
-    entered: list[tuple[int, str]] = []
-    out = await orchs["main"].handle_interagent_message(
-        "worker",
-        "q?",
-        question_context=_question(),
-        source_chat_id=-777,
-        source_topic_id=5,
-        admission=lambda chat, name: entered.append((chat, name)),  # type: ignore[arg-type, return-value]
-    )
-    assert out[0] == "ans"
-    assert entered == []  # no reservation was made for an answered question
+    bus._delegations["r1"] = _question()
+    reserve = MagicMock(wraps=bus._reserve)
+    monkeypatch.setattr(bus, "_reserve", reserve)
+    out = await bus.send("worker", "main", "q?", delegation_id="r1")
+    assert out.text == "ans"
+    reserve.assert_not_called()
     assert rec.calls == 0
 
 
@@ -700,40 +695,30 @@ async def test_question_fallback_reserves_the_actual_named_session(
     monkeypatch.setattr(
         injection, "_answer_async_delegation_question", AsyncMock(return_value=None)
     )
-    text, name, _ = await orchs["main"].handle_interagent_message(
-        "worker",
-        "\nq1\n",
-        question_context=_question(),
-        source_chat_id=-777,
-        source_topic_id=5,
-        lane="ask1",
-        admission=lambda chat, name: bus._gates.reserve("main", chat, name),
-    )
-    assert name == interagent_session_name("worker", -777, 5, "ask1")
-    assert text == "done q1"
+    bus._delegations["r1"] = _question()
+    reserve = MagicMock(wraps=bus._reserve)
+    monkeypatch.setattr(bus, "_reserve", reserve)
+    reply = await bus.send("worker", "main", "\nq1\n", delegation_id="r1", lane="ask1")
+    name = interagent_session_name("worker", -777, 5, "ask1")
+    reserve.assert_called_once_with("main", name)
+    assert orchs["main"]._named_sessions.get(12345, name) is not None
+    assert reply.text == "done q1"
     assert bus._gates.stats("main") == (0, 0, 0)  # entered and left
 
 
 async def test_two_lane_questions_run_in_parallel_and_each_gets_its_own_answer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    bus, rec, orchs, _ = _make(tmp_path)
+    bus, rec, _, _ = _make(tmp_path)
     monkeypatch.setattr(
         injection, "_answer_async_delegation_question", AsyncMock(return_value=None)
     )
+    bus._delegations["r1"] = _question()
     for text in ("q1", "q2"):
         rec.gate(text)
     tasks = [
         asyncio.create_task(
-            orchs["main"].handle_interagent_message(
-                "worker",
-                f"\n{text}\n",
-                question_context=_question(),
-                source_chat_id=-777,
-                source_topic_id=5,
-                lane=lane,
-                admission=lambda chat, name: bus._gates.reserve("main", chat, name),
-            )
+            bus.send("worker", "main", f"\n{text}\n", delegation_id="r1", lane=lane)
         )
         for text, lane in (("q1", "one"), ("q2", "two"))
     ]
@@ -742,26 +727,37 @@ async def test_two_lane_questions_run_in_parallel_and_each_gets_its_own_answer(
     rec.gate("q1").set()
     rec.gate("q2").set()
     answers = await asyncio.gather(*tasks)
-    assert [a[0] for a in answers] == ["done q1", "done q2"]
+    assert [a.text for a in answers] == ["done q1", "done q2"]
     assert bus._gates.stats("main") == (0, 0, 0)
 
 
-async def test_bus_hands_a_question_the_admission_factory_explicitly(tmp_path: Path) -> None:
-    """The bus passes the factory as an argument of the recipient call (no hidden state)."""
+async def test_bus_reserves_question_fallback_and_passes_lock_callback(tmp_path: Path) -> None:
+    """Only the original-session attempt gets the lock-wait callback."""
     bus, _rec, orchs, _ = _make(tmp_path)
     seen: dict[str, object] = {}
+    original = AsyncMock(return_value=None)
+    orchs["main"].answer_delegation_question = original
+    bus._delegations["r1"] = _question()
 
     async def fake(_sender, _message, **kwargs):
         seen.update(kwargs)
+        assert bus._gates.stats("main") == (1, 0, 1)
         return "ans", "", ""
 
     orchs["main"].handle_interagent_message = fake  # type: ignore[method-assign]
-    await bus.send("worker", "main", "q?", ia_turn=True, chat_id=-777, topic_id=5)
-    assert callable(seen["admission"])
-    assert callable(seen["lock_waited"])
+    reply = await bus.send("worker", "main", "q?", delegation_id="r1")
+    assert reply.success
+    assert callable(original.call_args.kwargs["lock_waited"])
+    assert "admission" not in seen
+    assert "lock_waited" not in seen
     seen.clear()
-    orchs["worker"].handle_interagent_message = fake  # type: ignore[method-assign]
-    await bus.send("main", "worker", "\nx\n")  # a plain request reserves in the bus itself
+
+    async def plain(_sender, _message, **kwargs):
+        seen.update(kwargs)
+        return "ans", "", ""
+
+    orchs["worker"].handle_interagent_message = plain  # type: ignore[method-assign]
+    await bus.send("main", "worker", "\nx\n")
     assert seen
     assert "admission" not in seen
     assert "lock_waited" not in seen
@@ -769,7 +765,7 @@ async def test_bus_hands_a_question_the_admission_factory_explicitly(tmp_path: P
     assert bus._gates.stats("main") == (0, 0, 0)
 
 
-@pytest.mark.parametrize("route", ["sync", "async", "injection"])
+@pytest.mark.parametrize("route", ["sync", "async", "question"])
 @pytest.mark.parametrize(
     ("duration", "blocked", "prior", "expected"),
     [
@@ -794,11 +790,16 @@ async def test_admission_receipt_waited(
 
     bus, rec, orchs, _ = _make(tmp_path)
     holder = None
-    session = interagent_session_name("main", 0, None, "x")
+    recipient = "main" if route == "question" else "worker"
+    session = (
+        interagent_session_name("worker", -777, 5, "x")
+        if route == "question"
+        else interagent_session_name("main", 0, None, "x")
+    )
     if blocked:
-        holder = bus._reserve("worker", session)
+        holder = bus._reserve(recipient, session)
         await holder.admit()
-    reservation = bus._reserve("worker", session)
+    reservation = bus._reserve(recipient, session)
     now = 10.0
     original = Reservation.admit
 
@@ -811,15 +812,14 @@ async def test_admission_receipt_waited(
             now += duration
 
     monkeypatch.setattr(Reservation, "admit", admit)
-    module = injection if route == "injection" else bus_module
-    monkeypatch.setattr(module, "time", SimpleNamespace(time=time.time, monotonic=lambda: now))
+    monkeypatch.setattr(bus_module, "time", SimpleNamespace(time=time.time, monotonic=lambda: now))
     contexts = []
 
     async def execute(request):
         contexts.append(request.received_context)
         return await rec.execute(request)
 
-    monkeypatch.setattr(orchs["worker"]._cli_service, "execute", execute)
+    monkeypatch.setattr(orchs[recipient]._cli_service, "execute", execute)
     try:
         with received_at(100, waited_seconds=prior):
             if route == "sync":
@@ -837,12 +837,11 @@ async def test_admission_receipt_waited(
                 )
                 await bus._execute_async(task)
             else:
-                await injection.handle_interagent_message(
-                    orchs["worker"],
-                    "main",
-                    "\nmessage\n",
-                    lane="x",
-                    admission=lambda *_: reservation,
+                bus._delegations["r1"] = _question()
+                monkeypatch.setattr(bus, "_reserve", MagicMock(return_value=reservation))
+                # The receipt is already seeded above; skip the arrival decorator.
+                await bus.send.__wrapped__(
+                    bus, "worker", "main", "\nmessage\n", delegation_id="r1", lane="x"
                 )
         assert len(contexts) == 1
         assert contexts[0] is not None
@@ -1206,3 +1205,223 @@ async def test_question_original_lock_timeout(
         await _all_done(bus)
         assert _clean(bus)
         assert bus._gates.stats("main") == (0, 0, 0)
+
+
+@pytest.mark.parametrize("answer", ["", RuntimeError("synthetic failure"), None])
+async def test_original_question_answer_controls_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: object
+) -> None:
+    bus, rec, _, _ = _make(tmp_path)
+    attempt = AsyncMock(
+        side_effect=answer if isinstance(answer, Exception) else None,
+        return_value=answer,
+    )
+    monkeypatch.setattr(injection, "_answer_async_delegation_question", attempt)
+    bus._delegations["r1"] = _question()
+    reserve = MagicMock(wraps=bus._reserve)
+    monkeypatch.setattr(bus, "_reserve", reserve)
+    reply = await bus.send("worker", "main", "\nquestion\n", delegation_id="r1")
+    assert reply.success == (not isinstance(answer, Exception))
+    assert reply.text == ("done question" if answer is None else "")
+    if isinstance(answer, Exception):
+        assert reply.error == "RuntimeError: synthetic failure"
+    assert attempt.await_count == 1
+    assert reserve.call_count == rec.calls == (1 if answer is None else 0)
+    assert bus._gates.stats("main") == (0, 0, 0)
+    assert not bus._running_handlers
+
+
+async def test_original_question_is_not_retried_on_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bus, rec, orchs, _ = _make(tmp_path)
+    bus._delegations["r1"] = _question()
+    old_attempt = AsyncMock(return_value=None)
+    monkeypatch.setattr(orchs["main"], "answer_delegation_question", old_attempt)
+    name = interagent_session_name("worker", -777, 5, "ask")
+    holder = bus._reserve("main", name)
+    await holder.admit()
+    question = asyncio.create_task(
+        bus.send("worker", "main", "\nquestion\n", delegation_id="r1", lane="ask")
+    )
+    key = ("main", 12345, name)
+    await _until(lambda: len(bus._gates._queues.get(key, ())) == 2)
+    await _until(lambda: bus._gates._queues[key][-1].waited)
+    old_stack = bus._agents["main"]
+    bus.mark_unavailable("main")
+    old_stack.bot.orchestrator.named_sessions.close()
+    replacement = Orchestrator(old_stack.config, DuctorPaths(tmp_path / "main"), agent_name="main")
+    replacement._cli_service.execute = rec.execute
+    new_attempt = AsyncMock(return_value="unexpected")
+    monkeypatch.setattr(replacement, "answer_delegation_question", new_attempt)
+    stack = MagicMock()
+    stack.config = old_stack.config
+    stack.bot.orchestrator = replacement
+    bus.register("main", stack)
+    holder.release()
+    reply = await asyncio.wait_for(question, 5)
+    assert reply.success
+    assert reply.text == "done question"
+    assert old_attempt.await_count == 1
+    new_attempt.assert_not_awaited()
+    assert rec.calls == 1
+    assert replacement.named_sessions.get(12345, name) is not None
+    assert bus._gates.stats("main") == (0, 0, 0)
+    assert not bus._running_handlers
+
+
+async def test_question_reserves_snapshot_origin_and_own_lane(tmp_path: Path, monkeypatch) -> None:
+    bus, rec, orchs, _ = _make(tmp_path)
+    rec.gate("delegation")
+    delegation_id = _send(bus, "delegation", lane="parent", chat=-777, topic=5)
+    await _until(lambda: "start:delegation" in rec.events)
+    reserve = MagicMock(wraps=bus._gates.reserve)
+    monkeypatch.setattr(bus._gates, "reserve", reserve)
+    try:
+        reply = await bus.send(
+            "worker",
+            "main",
+            "\nquestion\n",
+            delegation_id=delegation_id,
+            chat_id=999,
+            topic_id=99,
+            lane="ASK",
+        )
+        assert reply.success
+        name = interagent_session_name("worker", -777, 5, "ask")
+        reserve.assert_called_once_with("main", 12345, name)
+        assert orchs["main"].named_sessions.get(12345, name) is not None
+    finally:
+        rec.gate("delegation").set()
+        await _all_done(bus)
+    assert bus._gates.stats("main") == (0, 0, 0)
+    assert not bus._running_handlers
+
+
+@pytest.mark.parametrize("named_wait", [False, True])
+async def test_question_waited_accumulates_lock_and_named_waits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named_wait: bool
+) -> None:
+    from types import SimpleNamespace
+
+    from ductor_bot.bus.lock_pool import LockPool
+    from ductor_bot.infra import input_context as ic
+
+    bus, rec, orchs, _ = _make(tmp_path)
+    now = [100.0, 10.0]
+    fake_time = SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[1])
+    monkeypatch.setattr(ic, "time", fake_time)
+    monkeypatch.setattr(bus_module, "time", fake_time)
+    main = orchs["main"]
+    main._lock_pool = LockPool()
+    context = _question()
+    bus._delegations["r1"] = context
+    from ductor_bot.multiagent.delegation import delegation_session_key
+
+    key = delegation_session_key(context.transport, context.chat_id, context.topic_id)
+    lock = main._lock_pool.get(key.lock_key)
+    await lock.acquire()
+    acquire = lock.acquire
+
+    async def advance_and_acquire():
+        now[1] += 7
+        return await acquire()
+
+    monkeypatch.setattr(lock, "acquire", advance_and_acquire)
+    monkeypatch.setattr(injection, "_ASYNC_QUESTION_LOCK_WAIT", 0.02)
+    contexts = []
+
+    async def execute(request):
+        contexts.append(request.received_context)
+        return await rec.execute(request)
+
+    main._cli_service.execute = execute
+    holder = None
+    name = interagent_session_name("worker", -777, 5, "ask")
+    if named_wait:
+        holder = bus._reserve("main", name)
+        await holder.admit()
+    question = asyncio.create_task(
+        bus.send("worker", "main", "\nquestion\n", delegation_id="r1", lane="ask")
+    )
+    try:
+        if holder is not None:
+            gate_key = ("main", 12345, name)
+            await _until(lambda: len(bus._gates._queues.get(gate_key, ())) == 2)
+            reservation = bus._gates._queues[gate_key][-1]
+            await _until(lambda: reservation.waited)
+            now[1] += 11
+            holder.release()
+        reply = await asyncio.wait_for(question, 5)
+        assert reply.success
+        assert lock.locked()
+        assert len(contexts) == 1
+        assert contexts[0].endswith(f"[Waited: {18 if named_wait else 7}s]")
+    finally:
+        lock.release()
+        if holder is not None:
+            holder.release()
+        await asyncio.gather(question, return_exceptions=True)
+    assert bus._gates.stats("main") == (0, 0, 0)
+    assert not bus._running_handlers
+
+
+async def test_expired_question_deadline_skips_original_attempt(
+    tmp_path: Path, monkeypatch
+) -> None:
+    bus, rec, orchs, _ = _make(tmp_path)
+    attempt = AsyncMock(return_value="")
+    monkeypatch.setattr(orchs["main"], "answer_delegation_question", attempt)
+    bus._delegations["r1"] = _question()
+    reply = await bus.send("worker", "main", "question", delegation_id="r1", send_timeout=0)
+    assert not reply.success
+    assert reply.error == "Timeout after 0s"
+    attempt.assert_not_awaited()
+    assert rec.calls == 0
+    assert bus._gates.stats("main") == (0, 0, 0)
+    assert not bus._running_handlers
+
+
+async def test_question_cancelled_as_named_admission_completes(tmp_path: Path) -> None:
+    bus, rec, _, _ = _make(tmp_path)
+    bus._delegations["r1"] = _question()
+    name = interagent_session_name("worker", -777, 5, "ask")
+    holder = bus._reserve("main", name)
+    await holder.admit()
+    question = asyncio.create_task(
+        bus.send("worker", "main", "\nquestion\n", delegation_id="r1", lane="ask")
+    )
+    key = ("main", 12345, name)
+    try:
+        await _until(lambda: len(bus._gates._queues.get(key, ())) == 2)
+        reservation = bus._gates._queues[key][-1]
+        await _until(lambda: reservation.waited)
+        holder.release()
+        asyncio.get_running_loop().call_soon(question.cancel)
+        result = await asyncio.gather(question, return_exceptions=True)
+        assert (isinstance(result[0], asyncio.CancelledError), rec.calls) == (True, 0)
+    finally:
+        holder.release()
+        await asyncio.gather(question, return_exceptions=True)
+    assert bus._gates.stats("main") == (0, 0, 0)
+    assert not bus._running_handlers
+
+
+async def test_question_named_admission_timeout_releases_reservation(tmp_path: Path) -> None:
+    bus, rec, _, _ = _make(tmp_path)
+    bus._delegations["r1"] = _question()
+    name = interagent_session_name("worker", -777, 5, "ask")
+    holder = bus._reserve("main", name)
+    await holder.admit()
+    try:
+        reply = await bus.send(
+            "worker", "main", "\nquestion\n", delegation_id="r1", lane="ask", send_timeout=0.2
+        )
+        assert not reply.success
+        assert reply.error == "Timeout after 0s"
+        assert bus.gates.pending("main", 12345, name) == 1
+    finally:
+        holder.release()
+    assert rec.calls == 0
+    assert bus._gates.stats("main") == (0, 0, 0)
+    assert not bus._running_handlers

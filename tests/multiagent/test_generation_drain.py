@@ -8,16 +8,18 @@ import logging
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest  # noqa: TC002 -- annotations only
+import pytest
 
 import ductor_bot.multiagent.supervisor as supervisor_module
 from ductor_bot.bus.envelope import DeliveryOutcome
 from ductor_bot.cli.types import AgentResponse
 from ductor_bot.config import AgentConfig
 from ductor_bot.multiagent.bus import AsyncSendOptions, InterAgentBus
+from ductor_bot.multiagent.delegation import DelegationContext
 from ductor_bot.multiagent.health import AgentHealth
 from ductor_bot.multiagent.supervisor import AgentSupervisor
 from ductor_bot.orchestrator.core import Orchestrator
+from ductor_bot.session.named import interagent_session_name
 from ductor_bot.workspace.paths import DuctorPaths
 
 
@@ -26,6 +28,7 @@ class Cli:
 
     def __init__(self) -> None:
         self.by_stack: dict[str, list[str]] = {}
+        self.resumed: dict[str, str | None] = {}
         self.gates: dict[str, asyncio.Event] = {}
         self.started: dict[str, asyncio.Event] = {}
 
@@ -36,6 +39,7 @@ class Cli:
         async def execute(request):
             text = request.prompt.split("[INTER-AGENT MESSAGE", 1)[1].split("\n")[2]
             self.by_stack.setdefault(stack_name, []).append(text)
+            self.resumed[text] = request.resume_session
             self.started.setdefault(text, asyncio.Event()).set()
             if text in self.gates:
                 await self.gates[text].wait()
@@ -44,11 +48,11 @@ class Cli:
         return execute
 
 
-def _stack(home: Path, generation: str, cli: Cli):
+def _stack(home: Path, generation: str, cli: Cli, *, agent_name: str = "worker"):
     """A stack on *home*; every generation of the worker uses the same home, as a restart does."""
     home.mkdir(parents=True, exist_ok=True)
     config = AgentConfig(allowed_user_ids=[12345], model="sonnet")
-    orch = Orchestrator(config, DuctorPaths(home), agent_name="worker")
+    orch = Orchestrator(config, DuctorPaths(home), agent_name=agent_name)
     orch._cli_service.execute = cli.execute_for(generation)
     stack = MagicMock()
     stack.bot.orchestrator = orch
@@ -224,3 +228,115 @@ async def test_drain_agent_reports_whether_the_handlers_finished(tmp_path: Path)
     assert not waiting.done()
     cli.gate("a").set()
     assert await asyncio.wait_for(waiting, 5) is True
+
+
+def _main_generation(
+    tmp_path: Path, supervisor: AgentSupervisor, bus: InterAgentBus, cli: Cli, generation: str
+):
+    stack = _stack(tmp_path / "main", generation, cli, agent_name="main")
+    supervisor._stacks["main"] = stack
+    bus.register("main", stack)
+    return stack
+
+
+def _register_question(bus: InterAgentBus) -> str:
+    context = DelegationContext(
+        request_id="question",
+        mode="async",
+        sender="main",
+        recipient="worker",
+        chat_id=77,
+        topic_id=5,
+        session_kind="named",
+        session_name="source",
+    )
+    bus._delegations[context.request_id] = context
+    return interagent_session_name("worker", 77, 5, "q")
+
+
+async def _ask(bus: InterAgentBus, text: str):
+    return await bus.send(
+        "worker",
+        "main",
+        f"\n{text}\n",
+        delegation_id="question",
+        lane="q",
+    )
+
+
+async def _wait_for_question(bus: InterAgentBus, name: str) -> None:
+    key = ("main", 12345, name)
+    await _until(
+        lambda: len(bus.gates._queues.get(key, ())) == 2 and bus.gates._queues[key][-1].waited,
+        "question waiting behind the holder",
+    )
+
+
+@pytest.mark.parametrize("holder", ["finishes", "overruns", "reservation"])
+async def test_waiting_question_runs_on_replacement_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, holder: str
+) -> None:
+    cli, supervisor, bus, _first, _results = _world(tmp_path)
+    first = _main_generation(tmp_path, supervisor, bus, cli, "main1")
+    name = _register_question(bus)
+    if holder == "reservation":
+        reservation = bus._reserve("main", name)
+        await reservation.admit()
+    else:
+        cli.gate("ahead")
+        ahead = asyncio.create_task(
+            bus.send("worker", "main", "\nahead\n", chat_id=77, topic_id=5, lane="q")
+        )
+        await _until(lambda: "ahead" in cli.started, "preceding request running")
+
+    question = asyncio.create_task(_ask(bus, "question"))
+    await _wait_for_question(bus, name)
+    supervisor._mark_stopping("main")
+    monkeypatch.setattr(
+        supervisor_module, "_GENERATION_DRAIN_SECONDS", 5 if holder == "finishes" else 0.1
+    )
+    retiring = asyncio.create_task(supervisor._retire_stack("main", first))
+    if holder == "finishes":
+        await _until(lambda: bool(bus._drain_waiters.get("main")), "drain started")
+        cli.gate("ahead").set()
+        assert (await ahead).success
+
+    await asyncio.wait_for(retiring, 6)
+    _main_generation(tmp_path, supervisor, bus, cli, "main2")
+    if holder == "reservation":
+        reservation.release()
+    elif holder == "overruns":
+        cli.gate("ahead").set()
+        assert (await ahead).success
+
+    answer = await asyncio.wait_for(question, 5)
+    assert answer.success
+    assert (answer.queued, answer.ahead) == (True, 1)
+    path = tmp_path / "main" / "named_sessions.json"
+    entries = json.loads(path.read_text())["sessions"] if path.exists() else []
+    stored = {entry["name"]: entry["session_id"] for entry in entries}
+    following = await _ask(bus, "following")
+    assert following.success
+    assert bus.gates.stats("main") == (0, 0, 0)
+    assert not bus._running_handlers
+    assert (
+        cli.by_stack.get("main2", []),
+        stored.get(name),
+        cli.resumed["following"],
+    ) == (["question", "following"], "sid-question", "sid-question")
+
+
+async def test_waiting_question_is_not_counted_by_drain(tmp_path: Path) -> None:
+    cli, supervisor, bus, _first, _results = _world(tmp_path)
+    _main_generation(tmp_path, supervisor, bus, cli, "main1")
+    name = _register_question(bus)
+    reservation = bus._reserve("main", name)
+    await reservation.admit()
+    question = asyncio.create_task(_ask(bus, "question"))
+    await _wait_for_question(bus, name)
+    drained = await bus.drain_agent("main", 0.1)
+    reservation.release()
+    assert (await asyncio.wait_for(question, 5)).success
+    assert bus.gates.stats("main") == (0, 0, 0)
+    assert not bus._running_handlers
+    assert drained is True

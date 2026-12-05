@@ -291,7 +291,7 @@ async def test_wait_timeout_uses_c19a_named_fallback_and_source_header(wired, mo
     "case", ["unwired", "no-chat", "no-session", "no-session-id", "bad-metadata"]
 )
 async def test_unavailable_source_safely_falls_back_without_unprotected_cli(wired, case):
-    _, main, _, messages, transport = wired
+    bus, main, _, messages, transport = wired
     key, _ = await seed_topic(main)
     entry = context()
     if case == "unwired":
@@ -306,18 +306,13 @@ async def test_unavailable_source_safely_falls_back_without_unprotected_cli(wire
         await main._sessions.reset_provider_session(key, "claude", "sonnet")
     else:
         main._sessions.get_active = AsyncMock(side_effect=OSError("synthetic failure"))
-    result, name, _ = await asyncio.wait_for(
-        main.handle_interagent_message(
-            "worker",
-            "Question",
-            source_chat_id=entry.chat_id,
-            source_topic_id=entry.topic_id,
-            question_context=entry,
-        ),
-        1,
+    bus._delegations[entry.request_id] = entry
+    reply = await asyncio.wait_for(
+        bus.send("worker", "main", "Question", delegation_id=entry.request_id), 1
     )
-    assert result == "main answer"
-    assert name == interagent_session_name("worker", entry.chat_id, entry.topic_id)
+    assert reply.text == "main answer"
+    name = interagent_session_name("worker", entry.chat_id, entry.topic_id)
+    assert main._named_sessions.get(12345, name) is not None
     request = main._cli_service.execute.call_args.args[0]
     assert request.chat_id == 12345
     assert "[DELEGATION QUESTION SOURCE]" in request.prompt
@@ -460,17 +455,9 @@ async def test_transport_neutral_active_question_routing(wired, transport):
     active.session_id = "transport-source"
     await main._sessions.update_session(active)
     entry = context(transport=transport)
-    result, name, notice = await asyncio.wait_for(
-        main.handle_interagent_message(
-            "worker",
-            "Question",
-            question_context=entry,
-        ),
-        1,
-    )
+    result = await asyncio.wait_for(main.answer_delegation_question("worker", "Question", entry), 1)
     assert result == "main answer"
-    assert name == ""
-    assert notice == ""
+    assert main._named_sessions.list_active(12345) == []
     request = main._cli_service.execute.call_args.args[0]
     assert request.resume_session == "transport-source"
     assert request.transport == transport

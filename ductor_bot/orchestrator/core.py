@@ -1012,8 +1012,6 @@ class Orchestrator:
         delegation: DelegationContext | None = None,
         question_context: DelegationContext | None = None,
         lane: str = "",
-        admission: Callable[[int, str], Reservation] | None = None,
-        lock_waited: Callable[[], None] | None = None,
     ) -> tuple[str, str, str]:
         """Process a message from another agent via the InterAgentBus."""
         from ductor_bot.orchestrator.injection import (
@@ -1031,8 +1029,21 @@ class Orchestrator:
             delegation=delegation,
             question_context=question_context,
             lane=lane,
-            admission=admission,
-            lock_waited=lock_waited,
+        )
+
+    async def answer_delegation_question(
+        self,
+        sender: str,
+        message: str,
+        context: DelegationContext,
+        *,
+        lock_waited: Callable[[], None] | None = None,
+    ) -> str | None:
+        """Try answering privately in the original session before Named fallback."""
+        from ductor_bot.orchestrator.injection import _answer_async_delegation_question
+
+        return await _answer_async_delegation_question(
+            self, sender, message, context, lock_waited=lock_waited
         )
 
     async def inject_prompt(  # noqa: PLR0913

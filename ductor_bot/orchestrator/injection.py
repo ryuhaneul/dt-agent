@@ -20,7 +20,6 @@ from ductor_bot.cli.types import AgentRequest
 from ductor_bot.config import AutocompactValue
 from ductor_bot.infra.input_context import (
     acquire_input_lock,
-    add_input_wait,
     current_input_context,
 )
 from ductor_bot.multiagent.delegation import (
@@ -43,7 +42,6 @@ from ductor_bot.workspace.loader import build_appended_files_block
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from ductor_bot.multiagent.session_gate import Reservation
     from ductor_bot.orchestrator.core import Orchestrator
 
 logger = logging.getLogger(__name__)
@@ -509,14 +507,12 @@ async def handle_interagent_message(  # noqa: PLR0913
     delegation: DelegationContext | None = None,
     question_context: DelegationContext | None = None,
     lane: str = "",
-    admission: Callable[[int, str], Reservation] | None = None,
-    lock_waited: Callable[[], None] | None = None,
 ) -> tuple[str, str, str]:
     """Process a message from another agent via the InterAgentBus.
 
-    Async delegation questions resume the locked source session privately.
-    Other messages use a sender/chat/topic-scoped Named Session and
-    reuses it for follow-up messages from the same chat/topic. Calls without
+    Messages, including delegation questions needing fallback, use a
+    sender/chat/topic-scoped Named Session and reuse it for follow-up messages
+    from the same chat/topic. Calls without
     source context keep the legacy ``ia-{sender}`` name. The exact session name
     is returned so callers can report it and users can resume it manually from
     Telegram via ``@<session-name> <message>``.
@@ -526,18 +522,6 @@ async def handle_interagent_message(  # noqa: PLR0913
     caused an automatic session reset — callers should notify the user.
     """
     own_name = orch._cli_service._config.agent_name
-    if (
-        own_name == "main"
-        and question_context
-        and question_context.mode == "async"
-        and (
-            answer := await _answer_async_delegation_question(
-                orch, sender, message, question_context, lock_waited=lock_waited
-            )
-        )
-        is not None
-    ):
-        return answer, "", ""
     args = (orch, sender, message)
     options: _SessionTurnOptions = {
         "new_session": new_session,
@@ -549,19 +533,7 @@ async def handle_interagent_message(  # noqa: PLR0913
         "lane": lane,
         "own_name": own_name,
     }
-    if admission is None:
-        return await _interagent_session_turn(*args, **options)
-    # A question needs a Named session only now (the original-session answer failed or is not
-    # possible): reserve and enter the session queue at this point, not earlier.
-    reservation = admission(
-        _interagent_chat_id(orch),
-        interagent_session_name(sender, source_chat_id, source_topic_id, lane),
-    )
-    waited_from = time.monotonic()
-    async with reservation:
-        if reservation.waited:
-            add_input_wait(time.monotonic() - waited_from)
-        return await _interagent_session_turn(*args, **options)
+    return await _interagent_session_turn(*args, **options)
 
 
 class _SessionTurnOptions(TypedDict):

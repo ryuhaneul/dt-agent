@@ -603,36 +603,40 @@ class InterAgentBus:
             )
         logger.info("Bus: %s -> %s (%d chars)", sender, recipient, len(message))
 
-        # Reserve the place in the recipient's session queue before the first await. A question
-        # reserves later (only if it needs a Named session after the original-session answer).
-        reservation = None if question else self._reserve(recipient, target_name)
-        question_reservation: Reservation | None = None
+        # Reserve before the first await, except for questions that first try the original session.
+        reservation = None
         original_lock_waited = False
         context: DelegationContext | None = None
         deadline = asyncio.get_running_loop().time() + send_timeout
         try:
             kwargs: dict[str, object] = {"new_session": new_session, **_lane_kwargs(lane)}
             if question:
-                # A question reserves only if it needs a Named session after the original-session
-                # answer failed: the recipient calls this factory at that point.
-                def admit_question(session_chat: int, name: str) -> Reservation:
-                    nonlocal question_reservation
-                    question_reservation = self._gates.reserve(recipient, session_chat, name)
-                    return question_reservation
-
-                def lock_waited() -> None:
-                    nonlocal original_lock_waited
-                    original_lock_waited = True
-
-                kwargs["admission"] = admit_question
-                kwargs["lock_waited"] = lock_waited
                 # Use the dispatch snapshot, not the question's claimed origin.
                 chat_id, topic_id, transport = (
                     question.chat_id,
                     question.topic_id,
                     question.transport,
                 )
+                target_name = interagent_session_name(sender, chat_id, topic_id, lane)
                 kwargs["question_context"] = question
+                if question.mode == "async":
+
+                    def lock_waited() -> None:
+                        nonlocal original_lock_waited
+                        original_lock_waited = True
+
+                    answer = await self._try_original_question(
+                        recipient, sender, message, question, deadline, lock_waited
+                    )
+                    if answer is not None:
+                        logger.info(
+                            "Bus: %s -> %s completed (%d chars response)",
+                            sender,
+                            recipient,
+                            len(answer),
+                        )
+                        return response(sender=recipient, text=answer, queued=original_lock_waited)
+            reservation = self._reserve(recipient, target_name)
             if sender == "main" and recipient != "main":
                 context = await asyncio.wait_for(
                     self._capture_delegation(
@@ -653,13 +657,12 @@ class InterAgentBus:
                 self._delegations[context.request_id] = context
                 kwargs["delegation"] = context
             kwargs.update(_source_kwargs(chat_id, topic_id, transport))
-            queued, ahead = await self._enter_sync(reservation, deadline)
+            queued, ahead = await self._enter_sync(
+                reservation, deadline, question=question is not None
+            )
             # The stack is looked up now (after any wait): a restarted recipient runs on its
             # new stack, and a recipient that is gone fails here.
-            try:
-                orch = await self._await_orchestrator(recipient, deadline)
-            except RecipientUnavailable as exc:
-                return response(sender=recipient, text="", success=False, error=str(exc))
+            orch = await self._await_orchestrator(recipient, deadline)
             execution = orch.handle_interagent_message(sender, message, **kwargs)
             with self._handler_scope(recipient):
                 result_text, _session_name, _notice = await asyncio.wait_for(
@@ -672,9 +675,7 @@ class InterAgentBus:
                 recipient,
                 len(result_text),
             )
-            if question_reservation is not None and question_reservation.waited:
-                queued, ahead = True, question_reservation.ahead
-            elif original_lock_waited:
+            if not queued and original_lock_waited:
                 queued, ahead = True, 0
             return response(sender=recipient, text=result_text, queued=queued, ahead=ahead)
 
@@ -686,6 +687,8 @@ class InterAgentBus:
                 success=False,
                 error=f"Timeout after {send_timeout:.0f}s",
             )
+        except RecipientUnavailable as exc:
+            return response(sender=recipient, text="", success=False, error=str(exc))
         except InterAgentTurnFailed as exc:
             logger.warning("Bus: %s -> %s recipient run failed", sender, recipient)
             return response(sender=recipient, text="", success=False, error=str(exc))
@@ -702,6 +705,25 @@ class InterAgentBus:
             self._leave_sync(reservation)
             if context:
                 self._delegations.pop(context.request_id, None)
+
+    async def _try_original_question(  # noqa: PLR0913, PLR0917
+        self,
+        recipient: str,
+        sender: str,
+        message: str,
+        question: DelegationContext,
+        deadline: float,
+        lock_waited: Callable[[], None],
+    ) -> str | None:
+        orch = await self._await_orchestrator(recipient, deadline)
+        with self._handler_scope(recipient):
+            if asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError
+            async with asyncio.timeout_at(deadline):
+                answer: str | None = await orch.answer_delegation_question(
+                    sender, message, question, lock_waited=lock_waited
+                )
+                return answer
 
     def _sync_response(self, caller: str) -> Callable[..., InterAgentResponse]:
         def response(  # noqa: PLR0913 -- result fields
@@ -738,16 +760,25 @@ class InterAgentBus:
         return question
 
     async def _enter_sync(
-        self, reservation: Reservation | None, deadline: float
+        self, reservation: Reservation | None, deadline: float, *, question: bool = False
     ) -> tuple[bool, int]:
-        """Admit a synchronous request within its own time budget (questions have no place yet)."""
+        """Admit a synchronous request within its own time budget."""
         if reservation is None:
             return False, 0
         waited_from = time.monotonic()
-        await asyncio.wait_for(
-            reservation.admit(),
-            timeout=max(0, deadline - asyncio.get_running_loop().time()),
-        )
+        if question:
+            # A question waits in this task, as it did in the recipient handler: asyncio.wait_for
+            # on Python 3.11 returns the result when a cancellation arrives as the place is
+            # granted, and the cancelled question would run. Regular requests are unchanged.
+            if asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError
+            async with asyncio.timeout_at(deadline):
+                await reservation.admit()
+        else:
+            await asyncio.wait_for(
+                reservation.admit(),
+                timeout=max(0, deadline - asyncio.get_running_loop().time()),
+            )
         if reservation.waited:
             add_input_wait(time.monotonic() - waited_from)
             return True, reservation.ahead
