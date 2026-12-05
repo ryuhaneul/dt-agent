@@ -16,6 +16,7 @@ from ductor_bot.config import AgentConfig
 from ductor_bot.multiagent.bus import AsyncSendOptions, InterAgentBus
 from ductor_bot.multiagent.delegation import DelegationContext
 from ductor_bot.multiagent.internal_api import InternalAgentAPI
+from ductor_bot.multiagent.session_gate import Reservation
 from ductor_bot.orchestrator import injection
 from ductor_bot.orchestrator.core import Orchestrator
 from ductor_bot.session.named import interagent_session_name
@@ -1382,40 +1383,71 @@ async def test_expired_question_deadline_skips_original_attempt(
     assert not bus._running_handlers
 
 
-async def test_question_cancelled_as_named_admission_completes(tmp_path: Path) -> None:
-    bus, rec, _, _ = _make(tmp_path)
-    bus._delegations["r1"] = _question()
+@pytest.mark.parametrize("question", [False, True], ids=["regular", "question"])
+@pytest.mark.parametrize("scenario", ["session", "slot"])
+@pytest.mark.parametrize("deferred", [False, True], ids=["direct", "deferred"])
+async def test_sync_request_cancelled_as_admission_completes(
+    tmp_path: Path, question: bool, scenario: str, deferred: bool
+) -> None:
+    """Cancelled in the admission wait (direct) or in the wait right after it (deferred)."""
+    bus, rec, _, _ = _make(tmp_path, max_parallel=1)
+    if question:
+        bus._delegations["r1"] = _question()
     name = interagent_session_name("worker", -777, 5, "ask")
-    holder = bus._reserve("main", name)
+    other = interagent_session_name("worker", -777, 5, "other")
+    holder = bus._reserve("main", name if scenario == "session" else other)
     await holder.admit()
-    question = asyncio.create_task(
-        bus.send("worker", "main", "\nquestion\n", delegation_id="r1", lane="ask")
+    task = asyncio.create_task(
+        bus.send(
+            "worker",
+            "main",
+            "\nquestion\n",
+            delegation_id="r1" if question else "",
+            chat_id=-777,
+            topic_id=5,
+            lane="ask",
+        )
     )
     key = ("main", 12345, name)
     try:
-        await _until(lambda: len(bus._gates._queues.get(key, ())) == 2)
+        await _until(
+            lambda: len(bus._gates._queues.get(key, ())) == (2 if scenario == "session" else 1)
+        )
         reservation = bus._gates._queues[key][-1]
         await _until(lambda: reservation.waited)
+        assert (reservation.slot_future is not None) == (scenario == "slot")
         holder.release()
-        asyncio.get_running_loop().call_soon(question.cancel)
-        result = await asyncio.gather(question, return_exceptions=True)
+        if deferred:
+            asyncio.get_running_loop().call_soon(task.cancel)
+        else:
+            task.cancel()
+        result = await asyncio.gather(task, return_exceptions=True)
         assert (isinstance(result[0], asyncio.CancelledError), rec.calls) == (True, 0)
     finally:
         holder.release()
-        await asyncio.gather(question, return_exceptions=True)
+        await asyncio.gather(task, return_exceptions=True)
     assert bus._gates.stats("main") == (0, 0, 0)
     assert not bus._running_handlers
 
 
-async def test_question_named_admission_timeout_releases_reservation(tmp_path: Path) -> None:
+@pytest.mark.parametrize("question", [False, True], ids=["regular", "question"])
+async def test_sync_admission_timeout_releases_reservation(tmp_path: Path, question: bool) -> None:
     bus, rec, _, _ = _make(tmp_path)
-    bus._delegations["r1"] = _question()
+    if question:
+        bus._delegations["r1"] = _question()
     name = interagent_session_name("worker", -777, 5, "ask")
     holder = bus._reserve("main", name)
     await holder.admit()
     try:
         reply = await bus.send(
-            "worker", "main", "\nquestion\n", delegation_id="r1", lane="ask", send_timeout=0.2
+            "worker",
+            "main",
+            "\nquestion\n",
+            delegation_id="r1" if question else "",
+            chat_id=-777,
+            topic_id=5,
+            lane="ask",
+            send_timeout=0.2,
         )
         assert not reply.success
         assert reply.error == "Timeout after 0s"
@@ -1425,3 +1457,45 @@ async def test_question_named_admission_timeout_releases_reservation(tmp_path: P
     assert rec.calls == 0
     assert bus._gates.stats("main") == (0, 0, 0)
     assert not bus._running_handlers
+
+
+@pytest.mark.parametrize("question", [False, True], ids=["regular", "question"])
+@pytest.mark.parametrize("contended", [False, True], ids=["solo", "contended"])
+async def test_expired_sync_deadline_skips_admission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, question: bool, contended: bool
+) -> None:
+    bus, rec, _, _ = _make(tmp_path)
+    holder = None
+    if contended:
+        name = interagent_session_name("worker", -777, 5, "ask")
+        holder = bus._reserve("main", name)
+        await holder.admit()
+    original_admit = Reservation.admit
+    admit_calls = 0
+
+    def admit(self: Reservation):
+        nonlocal admit_calls
+        admit_calls += 1
+        return original_admit(self)
+
+    monkeypatch.setattr(Reservation, "admit", admit)
+    try:
+        reply = await bus.send(
+            "worker",
+            "main",
+            "\nquestion\n",
+            chat_id=-777,
+            topic_id=5,
+            lane="ask",
+            ia_turn=question,
+            send_timeout=0,
+        )
+        assert not reply.success
+        assert reply.error == "Timeout after 0s"
+    finally:
+        if holder is not None:
+            holder.release()
+    assert rec.calls == 0
+    assert bus._gates.stats("main") == (0, 0, 0)
+    assert not bus._running_handlers
+    assert admit_calls == 0

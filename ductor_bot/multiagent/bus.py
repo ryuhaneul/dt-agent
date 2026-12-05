@@ -657,9 +657,7 @@ class InterAgentBus:
                 self._delegations[context.request_id] = context
                 kwargs["delegation"] = context
             kwargs.update(_source_kwargs(chat_id, topic_id, transport))
-            queued, ahead = await self._enter_sync(
-                reservation, deadline, question=question is not None
-            )
+            queued, ahead = await self._enter_sync(reservation, deadline)
             # The stack is looked up now (after any wait): a restarted recipient runs on its
             # new stack, and a recipient that is gone fails here.
             orch = await self._await_orchestrator(recipient, deadline)
@@ -760,25 +758,18 @@ class InterAgentBus:
         return question
 
     async def _enter_sync(
-        self, reservation: Reservation | None, deadline: float, *, question: bool = False
+        self, reservation: Reservation | None, deadline: float
     ) -> tuple[bool, int]:
         """Admit a synchronous request within its own time budget."""
         if reservation is None:
             return False, 0
         waited_from = time.monotonic()
-        if question:
-            # A question waits in this task, as it did in the recipient handler: asyncio.wait_for
-            # on Python 3.11 returns the result when a cancellation arrives as the place is
-            # granted, and the cancelled question would run. Regular requests are unchanged.
-            if asyncio.get_running_loop().time() >= deadline:
-                raise TimeoutError
-            async with asyncio.timeout_at(deadline):
-                await reservation.admit()
-        else:
-            await asyncio.wait_for(
-                reservation.admit(),
-                timeout=max(0, deadline - asyncio.get_running_loop().time()),
-            )
+        # Wait in this task: asyncio.wait_for on Python 3.11 returns the result when a cancellation
+        # arrives as the place is granted, and the cancelled request would run.
+        if asyncio.get_running_loop().time() >= deadline:
+            raise TimeoutError
+        async with asyncio.timeout_at(deadline):
+            await reservation.admit()
         if reservation.waited:
             add_input_wait(time.monotonic() - waited_from)
             return True, reservation.ahead
