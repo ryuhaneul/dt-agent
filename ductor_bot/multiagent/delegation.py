@@ -13,6 +13,15 @@ if TYPE_CHECKING:
     from ductor_bot.session.named import NamedSession
 
 
+class InterAgentTurnFailed(RuntimeError):  # noqa: N818
+    """A recipient's Named-session CLI run failed."""
+
+    def __init__(self, message: str, *, session_name: str, provider_switch_notice: str) -> None:
+        super().__init__(message)
+        self.session_name = session_name
+        self.provider_switch_notice = provider_switch_notice
+
+
 @dataclass(frozen=True, slots=True)
 class DelegationContext:
     """Captured at dispatch; looked up by id, sender and recipient on questions."""

@@ -241,6 +241,9 @@ async def test_dispatch_context_lifetime_and_retry_identity(agents, failure) -> 
             assert not result.success and "Timeout" in result.error
         if failure == "stale":
             assert result.success and seen[0] == seen[1]
+        if failure == "exception":
+            assert not result.success
+            assert result.error == "Error processing inter-agent message from 'main'"
     assert not bus._delegations
     assert worker._named_sessions.get(12345, "ia-main").status == "idle"
 

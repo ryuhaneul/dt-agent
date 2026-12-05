@@ -25,6 +25,7 @@ from ductor_bot.infra.input_context import (
 )
 from ductor_bot.multiagent.delegation import (
     DelegationContext,
+    InterAgentTurnFailed,
     delegation_session_key,
     source_header,
 )
@@ -567,7 +568,7 @@ class _SessionTurnOptions(TypedDict):
     own_name: str
 
 
-async def _interagent_session_turn(  # noqa: PLR0913, PLR0915
+async def _interagent_session_turn(  # noqa: PLR0913, PLR0915, PLR0912, C901
     orch: Orchestrator,
     sender: str,
     message: str,
@@ -653,11 +654,11 @@ async def _interagent_session_turn(  # noqa: PLR0913, PLR0915
     except Exception:
         _settle(ns)
         logger.exception("Inter-agent message handling failed (from=%s)", sender)
-        return (
+        raise InterAgentTurnFailed(
             f"Error processing inter-agent message from '{sender}'",
-            ns.name,
-            provider_switch_notice,
-        )
+            session_name=ns.name,
+            provider_switch_notice=provider_switch_notice,
+        ) from None
 
     # #81: Claude / Codex CLI can invalidate cached session IDs after a
     # version bump or cache clear. Detect the stale-session error and retry
@@ -718,11 +719,11 @@ async def _interagent_session_turn(  # noqa: PLR0913, PLR0915
         except Exception:
             _settle(ns)
             logger.exception("Inter-agent retry failed (from=%s)", sender)
-            return (
+            raise InterAgentTurnFailed(
                 f"Error processing inter-agent message from '{sender}' (after stale-session retry)",
-                ns.name,
-                provider_switch_notice,
-            )
+                session_name=ns.name,
+                provider_switch_notice=provider_switch_notice,
+            ) from None
         recovery_notice = (
             f"Inter-agent session `{ns.name}` was stale "
             f"(CLI rejected session `{stale_id}`); started a fresh session "
@@ -740,4 +741,20 @@ async def _interagent_session_turn(  # noqa: PLR0913, PLR0915
         )
     else:
         _settle(ns)
+    if response and (response.timed_out or response.is_error):
+        if response.timed_out:
+            error = (
+                "The recipient's CLI run timed out before it produced a reply; "
+                "the request may have been partly carried out."
+            )
+        else:
+            error = (
+                "The recipient's CLI run ended in an error; "
+                "the request may have been partly carried out."
+            )
+            if response.result.strip():
+                error += f" CLI error: {response.result}"
+        raise InterAgentTurnFailed(
+            error, session_name=ns.name, provider_switch_notice=provider_switch_notice
+        )
     return (response.result if response else ""), ns.name, provider_switch_notice

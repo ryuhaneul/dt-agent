@@ -454,6 +454,7 @@ async def test_stale_session_retry_and_new_session_keep_the_lane(orch_ia: Orches
         side_effect=[
             CLIResponse(result="No conversation found with session ID: sess-1", is_error=True),
             CLIResponse(session_id="sess-2", result="done"),
+            CLIResponse(session_id="sess-3", result="done"),
         ]
     )
     _t, name, notice = await orch_ia.handle_interagent_message(

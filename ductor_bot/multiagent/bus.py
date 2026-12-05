@@ -24,7 +24,12 @@ from ductor_bot.infra.input_context import (
     received_at,
     received_input,
 )
-from ductor_bot.multiagent.delegation import DelegationContext, capture_delegation, safe_preview
+from ductor_bot.multiagent.delegation import (
+    DelegationContext,
+    InterAgentTurnFailed,
+    capture_delegation,
+    safe_preview,
+)
 from ductor_bot.multiagent.failure_ledger import FailureLedger
 from ductor_bot.multiagent.persistence import (
     AsyncRecordStore,
@@ -532,7 +537,7 @@ class InterAgentBus:
             return {"received_at": stamp, "received_context": context}
 
     @received_input
-    async def send(  # noqa: PLR0913
+    async def send(  # noqa: PLR0913, PLR0911, C901
         self,
         sender: str,
         recipient: str,
@@ -667,6 +672,9 @@ class InterAgentBus:
                 success=False,
                 error=f"Timeout after {send_timeout:.0f}s",
             )
+        except InterAgentTurnFailed as exc:
+            logger.warning("Bus: %s -> %s recipient run failed", sender, recipient)
+            return response(sender=recipient, text="", success=False, error=str(exc))
         except Exception as exc:
             logger.exception("Bus: %s -> %s failed", sender, recipient)
             return response(
@@ -1012,6 +1020,20 @@ class InterAgentBus:
                     t0,
                     success=False,
                     error=f"Timeout after {_ASYNC_TIMEOUT:.0f}s",
+                )
+            )
+
+        except InterAgentTurnFailed as exc:
+            logger.warning("Bus async: %s -> %s recipient run failed", task.sender, task.recipient)
+            reservation.release()
+            await self._deliver_async_result(
+                _make_result(
+                    task,
+                    t0,
+                    success=False,
+                    error=str(exc),
+                    session_name=exc.session_name,
+                    provider_switch_notice=exc.provider_switch_notice,
                 )
             )
 

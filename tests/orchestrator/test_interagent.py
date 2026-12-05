@@ -12,6 +12,7 @@ import pytest
 
 from ductor_bot.cli.types import CLIResponse
 from ductor_bot.config import AgentConfig
+from ductor_bot.multiagent.delegation import InterAgentTurnFailed
 from ductor_bot.orchestrator.core import Orchestrator
 from ductor_bot.orchestrator.injection import (
     _get_or_create_interagent_session,
@@ -369,11 +370,12 @@ class TestHandleInteragentMessage:
         request = call_args[0][0]
         assert request.process_label == "interagent:ia-main"
 
-    async def test_error_returns_error_text(self, orch_ia: Orchestrator) -> None:
+    async def test_error_raises_turn_failed(self, orch_ia: Orchestrator) -> None:
         orch_ia._cli_service.execute = AsyncMock(side_effect=RuntimeError("crash"))
-        result_text, session_name, _ = await orch_ia.handle_interagent_message("main", "Crash")
-        assert "error" in result_text.lower()
-        assert session_name == "ia-main"
+        with pytest.raises(InterAgentTurnFailed) as raised:
+            await orch_ia.handle_interagent_message("main", "Crash")
+        assert str(raised.value) == "Error processing inter-agent message from 'main'"
+        assert raised.value.session_name == "ia-main"
 
     async def test_provider_switch_returns_notice(self, orch_ia: Orchestrator) -> None:
         # Start with codex provider
@@ -394,10 +396,74 @@ class TestHandleInteragentMessage:
 
     async def test_session_idle_after_error(self, orch_ia: Orchestrator) -> None:
         orch_ia._cli_service.execute = AsyncMock(side_effect=RuntimeError("crash"))
-        await orch_ia.handle_interagent_message("main", "Crash")
+        with pytest.raises(InterAgentTurnFailed):
+            await orch_ia.handle_interagent_message("main", "Crash")
         ns = orch_ia._named_sessions.get(12345, "ia-main")
         assert ns is not None
         assert ns.status == "idle"
+
+    @pytest.mark.parametrize("retry", [False, True])
+    @pytest.mark.parametrize("timed_out", [False, True])
+    async def test_failed_cli_result(
+        self, orch_ia: Orchestrator, retry: bool, timed_out: bool
+    ) -> None:
+        body = "  Rate limit reached. Resets at 12:30.\n"
+        final = CLIResponse(session_id="final-id", result=body, is_error=True, timed_out=timed_out)
+        responses = [final]
+        if retry:
+            await orch_ia.handle_interagent_message("main", "Seed")
+            responses.insert(
+                0,
+                CLIResponse(
+                    result="No conversation found with session ID: sess-001", is_error=True
+                ),
+            )
+        orch_ia._cli_service.execute = AsyncMock(side_effect=responses)
+        with pytest.raises(InterAgentTurnFailed) as raised:
+            await orch_ia.handle_interagent_message("main", "Work")
+        if timed_out:
+            assert str(raised.value) == (
+                "The recipient's CLI run timed out before it produced a reply; "
+                "the request may have been partly carried out."
+            )
+        else:
+            assert str(raised.value) == (
+                "The recipient's CLI run ended in an error; "
+                "the request may have been partly carried out. CLI error: " + body
+            )
+        assert raised.value.session_name == "ia-main"
+        assert ("was stale" in raised.value.provider_switch_notice) == retry
+        ns = orch_ia._named_sessions.get(12345, "ia-main")
+        assert ns is not None
+        assert ns.status == "idle"
+        assert ns.session_id == "final-id"
+        assert orch_ia._cli_service.execute.await_count == len(responses)
+
+    async def test_stale_retry_execution_exception(self, orch_ia: Orchestrator) -> None:
+        await orch_ia.handle_interagent_message("main", "Seed")
+        orch_ia._cli_service.execute = AsyncMock(
+            side_effect=[
+                CLIResponse(
+                    result="No conversation found with session ID: sess-001", is_error=True
+                ),
+                RuntimeError("crash"),
+            ]
+        )
+        with pytest.raises(InterAgentTurnFailed) as raised:
+            await orch_ia.handle_interagent_message("main", "Work")
+        assert str(raised.value) == (
+            "Error processing inter-agent message from 'main' (after stale-session retry)"
+        )
+        assert raised.value.session_name == "ia-main"
+        assert raised.value.provider_switch_notice == ""
+        ns = orch_ia._named_sessions.get(12345, "ia-main")
+        assert ns is not None
+        assert ns.status == "idle"
+        assert orch_ia._cli_service.execute.await_count == 2
+
+    async def test_unflagged_empty_reply_is_successful(self, orch_ia: Orchestrator) -> None:
+        orch_ia._cli_service.execute = AsyncMock(return_value=CLIResponse(result=""))
+        assert await orch_ia.handle_interagent_message("main", "Work") == ("", "ia-main", "")
 
     async def test_handle_interagent_message_recovers_from_stale_session(
         self, orch_ia: Orchestrator

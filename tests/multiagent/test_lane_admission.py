@@ -848,3 +848,99 @@ async def test_admission_receipt_waited(
         reservation.release()
         if holder is not None:
             holder.release()
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("exception", "Error processing inter-agent message from 'main'"),
+        ("timeout_exception", "Error processing inter-agent message from 'main'"),
+        (
+            "error",
+            (
+                "The recipient's CLI run ended in an error; "
+                "the request may have been partly carried out. CLI error: rate limit"
+            ),
+        ),
+        (
+            "timeout",
+            (
+                "The recipient's CLI run timed out before it produced a reply; "
+                "the request may have been partly carried out."
+            ),
+        ),
+        (
+            "retry_exception",
+            "Error processing inter-agent message from 'main' (after stale-session retry)",
+        ),
+        (
+            "retry_error",
+            (
+                "The recipient's CLI run ended in an error; "
+                "the request may have been partly carried out. CLI error: rate limit"
+            ),
+        ),
+        ("success", ""),
+        ("retry_success", ""),
+        ("bus_timeout", "Timeout after 1s"),
+    ],
+)
+async def test_recipient_run_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, scenario: str, expected: str
+) -> None:
+    bus, _, orchs, results = _make(tmp_path)
+    worker = orchs["worker"]
+    retry = scenario.startswith("retry_")
+    if retry:
+        assert (await bus.send("main", "worker", "\nseed\n", lane="x")).success
+    outcome = scenario.removeprefix("retry_")
+    final = {
+        "exception": RuntimeError("synthetic crash"),
+        "timeout_exception": TimeoutError("synthetic timeout"),
+        "error": AgentResponse(result="rate limit", is_error=True, session_id="final"),
+        "timeout": AgentResponse(result="", timed_out=True),
+    }.get(outcome, AgentResponse(result="done", session_id="final"))
+    responses = [final]
+    if retry:
+        responses.insert(
+            0,
+            AgentResponse(result="No conversation found with session ID: sid-seed", is_error=True),
+        )
+    execute = AsyncMock(side_effect=responses)
+    if scenario == "bus_timeout":
+
+        async def block(_request):
+            await asyncio.Event().wait()
+
+        execute.side_effect = block
+        monkeypatch.setattr(bus_module, "_ASYNC_TIMEOUT", 1)
+    worker._cli_service.execute = execute
+    if mode == "sync":
+        reply = await bus.send(
+            "main",
+            "worker",
+            "work",
+            lane="x",
+            send_timeout=1 if scenario == "bus_timeout" else 5,
+        )
+        assert reply.success == (not expected)
+        assert reply.text == ("" if expected else "done")
+        assert (reply.error or "") == expected
+    else:
+        _send(bus, "work", lane="x")
+        await _all_done(bus)
+        assert len(results) == 1
+        result = results[0]
+        assert result.success == (not expected)
+        assert (result.error or "") == expected
+        assert result.session_name == interagent_session_name("main", 0, None, "x")
+        assert ("was stale" in result.provider_switch_notice) == (retry and outcome != "exception")
+        assert result.result_text == ("" if expected else "done")
+    assert execute.await_count == len(responses)
+    ns = worker._named_sessions.get(12345, interagent_session_name("main", 0, None, "x"))
+    assert ns is not None
+    assert ns.status == "idle"
+    if isinstance(final, AgentResponse) and final.session_id and scenario != "bus_timeout":
+        assert ns.session_id == final.session_id
+    assert _clean(bus)
