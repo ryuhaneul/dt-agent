@@ -46,7 +46,7 @@ top-level key.
 | `heartbeat.cooldown_minutes` | `int` | `5` | hot | Skip if user active recently |
 | `heartbeat.quiet_start` | `int` | `0` | hot | Quiet start hour in `user_timezone` |
 | `heartbeat.quiet_end` | `int` | `0` | hot | Quiet end hour in `user_timezone` |
-| `heartbeat.prompt` | `str` | `"You are running as a background heartbeat check. Review ...` | hot | Multiline default prompt references `MAINMEMORY.md` and `cron_tasks/` |
+| `heartbeat.prompt` | `str` | `"You are running as a background heartbeat check on the m...` | hot | Multiline default prompt: finish work the previous turn announced but did not do, otherwise reply with the ACK token; no new suggestions |
 | `heartbeat.ack_token` | `str` | `"HEARTBEAT_OK"` | hot | Suppression token |
 | `heartbeat.suspend_on_ack` | `bool` | `true` | hot | ACK-only targets rest until accepted user/task/bus activity or a changed session marker |
 | `heartbeat.auto_targets` | `bool` | `true` | hot | Discover allowed recent Telegram sessions as separate chat/topic targets |

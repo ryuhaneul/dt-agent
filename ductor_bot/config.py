@@ -46,16 +46,14 @@ class StreamingConfig(BaseModel):
 
 
 _DEFAULT_HEARTBEAT_PROMPT = (
-    "You are running as a background heartbeat check. Review the current workspace context:\n"
-    "- Read memory_system/MAINMEMORY.md for user interests and personality\n"
-    "- Check cron_tasks/ for active projects\n"
-    "- Think about what might be useful, interesting, or fun for the user\n"
+    "You are running as a background heartbeat check on the main session.\n"
     "\n"
-    "If you have a creative idea, suggestion, interesting fact, or something the user might enjoy:\n"
-    "Reply with your message directly.\n"
+    "Check whether the previous turn announced work but did not actually do it "
+    '(e.g. "I\'ll do X next", "continuing now", "proceeding"), or left a task half-finished. '
+    "If so, carry out that remaining work now and report the result.\n"
     "\n"
-    "If nothing needs attention right now:\n"
-    "Reply exactly: HEARTBEAT_OK"
+    "Do NOT invent new work, suggestions, or ideas. If there is nothing left to finish, "
+    "reply with exactly HEARTBEAT_OK and nothing else."
 )
 
 _DEFAULT_HEARTBEAT_ACK = "HEARTBEAT_OK"

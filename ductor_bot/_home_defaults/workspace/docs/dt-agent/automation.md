@@ -238,7 +238,7 @@ active within the last 7 days and let it rest after an ACK until the next conver
 
 Default ACK token: `HEARTBEAT_OK`.
 
-Default prompt asks the model to review memory + cron context and either send something useful or respond exactly with `HEARTBEAT_OK`.
+Default prompt asks the model to carry out work that the previous turn announced but did not do (or left half-finished) and report the result, and otherwise to respond exactly with `HEARTBEAT_OK`. It tells the model not to invent new work, suggestions or ideas.
 
 ### Group targets
 

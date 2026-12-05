@@ -409,7 +409,7 @@ Behavior notes:
 | `cooldown_minutes` | `int` | `5` | Skip if user active recently |
 | `quiet_start` | `int` | `0` | Quiet start hour in `user_timezone` |
 | `quiet_end` | `int` | `0` | Quiet end hour in `user_timezone` |
-| `prompt` | `str` | default prompt | Multiline default prompt references `MAINMEMORY.md` and `cron_tasks/` |
+| `prompt` | `str` | default prompt | Multiline default prompt: finish work the previous turn announced but did not do, otherwise reply with the ACK token; no new suggestions |
 | `ack_token` | `str` | `"HEARTBEAT_OK"` | Suppression token |
 | `group_targets` | `list[HeartbeatTarget]` | placeholder list | Runtime default is one disabled placeholder target so new configs show the expected shape immediately |
 | `suspend_on_ack` | `bool` | `true` | ACK-only targets rest until accepted user/task/bus activity or a changed session marker |

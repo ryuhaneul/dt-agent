@@ -63,7 +63,7 @@
         "cooldown_minutes": 5,
         "quiet_start": 0,
         "quiet_end": 0,
-        "prompt": "You are running as a background heartbeat check. Review the current workspace context:\n- Read memory_system/MAINMEMORY.md for user interests and personality\n- Check cron_tasks/ for active projects\n- Think about what might be useful, interesting, or fun for the user\n\nIf you have a creative idea, suggestion, interesting fact, or something the user might enjoy:\nReply with your message directly.\n\nIf nothing needs attention right now:\nReply exactly: HEARTBEAT_OK",
+        "prompt": "You are running as a background heartbeat check on the main session.\n\nCheck whether the previous turn announced work but did not actually do it (e.g. \"I'll do X next\", \"continuing now\", \"proceeding\"), or left a task half-finished. If so, carry out that remaining work now and report the result.\n\nDo NOT invent new work, suggestions, or ideas. If there is nothing left to finish, reply with exactly HEARTBEAT_OK and nothing else.",
         "ack_token": "HEARTBEAT_OK",
         "suspend_on_ack": true,
         "auto_targets": true,

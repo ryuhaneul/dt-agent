@@ -329,6 +329,18 @@ def test_heartbeat_enabled_and_interval_defaults_match_example() -> None:
     assert example_heartbeat["interval_minutes"] == heartbeat.interval_minutes
 
 
+def test_heartbeat_default_prompt_only_finishes_announced_work() -> None:
+    heartbeat = HeartbeatConfig()
+    example = Path(__file__).resolve().parents[1] / "config.example.json"
+    example_heartbeat = json.loads(example.read_text(encoding="utf-8"))["heartbeat"]
+
+    assert "announced work but did not actually do it" in heartbeat.prompt
+    assert "Do NOT invent new work, suggestions, or ideas" in heartbeat.prompt
+    assert "interesting" not in heartbeat.prompt
+    assert f"reply with exactly {heartbeat.ack_token}" in heartbeat.prompt
+    assert example_heartbeat["prompt"] == heartbeat.prompt
+
+
 def test_heartbeat_suspend_on_ack_defaults_on_with_valid_ack_token() -> None:
     heartbeat = HeartbeatConfig()
     assert heartbeat.suspend_on_ack is True
