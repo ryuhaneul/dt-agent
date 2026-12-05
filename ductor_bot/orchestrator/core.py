@@ -1013,6 +1013,7 @@ class Orchestrator:
         question_context: DelegationContext | None = None,
         lane: str = "",
         admission: Callable[[int, str], Reservation] | None = None,
+        lock_waited: Callable[[], None] | None = None,
     ) -> tuple[str, str, str]:
         """Process a message from another agent via the InterAgentBus."""
         from ductor_bot.orchestrator.injection import (
@@ -1031,6 +1032,7 @@ class Orchestrator:
             question_context=question_context,
             lane=lane,
             admission=admission,
+            lock_waited=lock_waited,
         )
 
     async def inject_prompt(  # noqa: PLR0913

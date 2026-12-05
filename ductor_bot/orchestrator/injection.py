@@ -319,6 +319,8 @@ async def _answer_async_delegation_question(
     sender: str,
     message: str,
     context: DelegationContext,
+    *,
+    lock_waited: Callable[[], None] | None = None,
 ) -> str | None:
     """Answer privately in the current source session, or request named fallback.
 
@@ -340,9 +342,13 @@ async def _answer_async_delegation_question(
     try:
         try:
             async with asyncio.timeout(_ASYNC_QUESTION_LOCK_WAIT):
-                await acquire_input_lock(lock)
+                suspended = await acquire_input_lock(lock)
                 acquired = True
+                if suspended and lock_waited is not None:
+                    lock_waited()
         except TimeoutError:
+            if lock_waited is not None:
+                lock_waited()
             logger.info(
                 "Delegation question lock wait expired sender=%s task=%s chat=%s topic=%s",
                 sender,
@@ -504,6 +510,7 @@ async def handle_interagent_message(  # noqa: PLR0913
     question_context: DelegationContext | None = None,
     lane: str = "",
     admission: Callable[[int, str], Reservation] | None = None,
+    lock_waited: Callable[[], None] | None = None,
 ) -> tuple[str, str, str]:
     """Process a message from another agent via the InterAgentBus.
 
@@ -525,7 +532,7 @@ async def handle_interagent_message(  # noqa: PLR0913
         and question_context.mode == "async"
         and (
             answer := await _answer_async_delegation_question(
-                orch, sender, message, question_context
+                orch, sender, message, question_context, lock_waited=lock_waited
             )
         )
         is not None

@@ -758,9 +758,15 @@ async def test_bus_hands_a_question_the_admission_factory_explicitly(tmp_path: P
     orchs["main"].handle_interagent_message = fake  # type: ignore[method-assign]
     await bus.send("worker", "main", "q?", ia_turn=True, chat_id=-777, topic_id=5)
     assert callable(seen["admission"])
+    assert callable(seen["lock_waited"])
     seen.clear()
+    orchs["worker"].handle_interagent_message = fake  # type: ignore[method-assign]
     await bus.send("main", "worker", "\nx\n")  # a plain request reserves in the bus itself
+    assert seen
     assert "admission" not in seen
+    assert "lock_waited" not in seen
+    assert _clean(bus)
+    assert bus._gates.stats("main") == (0, 0, 0)
 
 
 @pytest.mark.parametrize("route", ["sync", "async", "injection"])
@@ -1026,6 +1032,7 @@ async def test_question_fallback_reply_reports_actual_wait(
 
 
 async def test_question_original_session_reply_is_not_queued(tmp_path: Path) -> None:
+    """An original-session answer that does not wait for the lock is not queued."""
     from ductor_bot.bus.lock_pool import LockPool
     from tests.multiagent.test_delegation_context import seed_topic
 
@@ -1059,3 +1066,143 @@ async def test_question_original_session_reply_is_not_queued(tmp_path: Path) -> 
         await _all_done(bus)
     assert _clean(bus)
     assert bus._gates.stats("main") == (0, 0, 0)
+
+
+@pytest.mark.parametrize("scenario", ["answer", "missing", "failure", "unwired"])
+async def test_question_original_lock_acquisition(tmp_path: Path, scenario: str) -> None:
+    from ductor_bot.bus.lock_pool import LockPool
+    from tests.multiagent.test_delegation_context import seed_topic
+
+    bus, rec, orchs, _ = _make(tmp_path)
+    main = orchs["main"]
+    key, _ = await seed_topic(main)
+    pool = LockPool()
+    main._lock_pool = None if scenario == "unwired" else pool
+    lock = pool.get(key.lock_key)
+    execute = AsyncMock(return_value=AgentResponse(result="answer", is_error=scenario == "failure"))
+    main._cli_service.execute = execute
+    rec.gate("delegation")
+    delegation_id = bus.send_async(
+        "main",
+        "worker",
+        "\ndelegation\n",
+        opts=AsyncSendOptions(
+            chat_id=key.chat_id,
+            topic_id=key.topic_id,
+            source_session_kind="foreground",
+            silent=True,
+        ),
+    )
+    await lock.acquire()
+    question = None
+    try:
+        await _until(lambda: "start:delegation" in rec.events)
+        if scenario == "missing":
+            main._sessions.get_active = AsyncMock(return_value=None)
+        question = asyncio.create_task(
+            bus.send("worker", "main", "question", delegation_id=delegation_id)
+        )
+        if scenario != "unwired":
+            await _until(lambda: bool(lock._waiters))
+            lock.release()
+        reply = await asyncio.wait_for(question, 2)
+        assert reply.success == (scenario != "failure")
+        execute.assert_awaited_once()
+        request = execute.call_args.args[0]
+        assert ("Waited" in (request.received_context or "")) == (scenario != "unwired")
+        assert (request.resume_session == "source-42") == (scenario in {"answer", "failure"})
+        assert (reply.queued, reply.ahead) == (scenario in {"answer", "missing"}, 0)
+    finally:
+        if lock.locked():
+            lock.release()
+        if question is not None:
+            await asyncio.gather(question, return_exceptions=True)
+        rec.gate("delegation").set()
+        await _all_done(bus)
+        assert _clean(bus)
+        assert bus._gates.stats("main") == (0, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [("solo", (True, 0)), ("session", (True, 1)), ("forecast_only", (True, 0))],
+)
+async def test_question_original_lock_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str, expected: tuple[bool, int]
+) -> None:
+    from ductor_bot.bus.lock_pool import LockPool
+    from tests.multiagent.test_delegation_context import seed_topic
+
+    bus, rec, orchs, _ = _make(tmp_path, max_parallel=1)
+    main = orchs["main"]
+    source, _ = await seed_topic(main)
+    main._lock_pool = LockPool()
+    lock = main._lock_pool.get(source.lock_key)
+    monkeypatch.setattr(injection, "_ASYNC_QUESTION_LOCK_WAIT", 0.02)
+    key = ("main", 12345, interagent_session_name("worker", source.chat_id, source.topic_id, "ask"))
+    other = (
+        "main",
+        12345,
+        interagent_session_name("worker", source.chat_id, source.topic_id, "other"),
+    )
+    contexts = []
+
+    async def execute(request):
+        contexts.append(request.received_context)
+        return await rec.execute(request)
+
+    main._cli_service.execute = execute
+    rec.gate("delegation")
+    rec.gate("question")
+    delegation_id = bus.send_async(
+        "main",
+        "worker",
+        "\ndelegation\n",
+        opts=AsyncSendOptions(
+            chat_id=source.chat_id,
+            topic_id=source.topic_id,
+            source_session_kind="foreground",
+            silent=True,
+        ),
+    )
+    await lock.acquire()
+    holder = None
+    question = None
+    try:
+        await _until(lambda: "start:delegation" in rec.events)
+        if scenario != "solo":
+            holder = bus._gates.reserve(*(key if scenario == "session" else other))
+            if scenario == "session":
+                await holder.admit()
+        question = asyncio.create_task(
+            bus.send("worker", "main", "\nquestion\n", delegation_id=delegation_id, lane="ask")
+        )
+        await _until(
+            lambda: len(bus._gates._queues.get(key, ())) == (2 if scenario == "session" else 1)
+        )
+        reservation = bus._gates._queues[key][-1]
+        if scenario == "session":
+            await _until(lambda: reservation.waited)
+            assert holder is not None
+            holder.release()
+        await _until(lambda: "start:question" in rec.events)
+        assert reservation.waited == (scenario == "session")
+        assert reservation.ahead == (0 if scenario == "solo" else 1)
+        rec.gate("question").set()
+        reply = await asyncio.wait_for(question, 2)
+        assert reply.success
+        assert lock.locked()
+        assert len(contexts) == 1
+        assert "Waited" in (contexts[0] or "")
+        assert (reply.queued, reply.ahead) == expected
+    finally:
+        lock.release()
+        if holder is not None:
+            holder.release()
+        rec.gate("question").set()
+        rec.gate("delegation").set()
+        if question is not None:
+            await asyncio.gather(question, return_exceptions=True)
+        await _all_done(bus)
+        assert _clean(bus)
+        assert bus._gates.stats("main") == (0, 0, 0)

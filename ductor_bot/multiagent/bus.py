@@ -537,7 +537,7 @@ class InterAgentBus:
             return {"received_at": stamp, "received_context": context}
 
     @received_input
-    async def send(  # noqa: PLR0913, PLR0911, PLR0915, C901
+    async def send(  # noqa: PLR0913, PLR0911, PLR0915, C901, PLR0912
         self,
         sender: str,
         recipient: str,
@@ -607,6 +607,7 @@ class InterAgentBus:
         # reserves later (only if it needs a Named session after the original-session answer).
         reservation = None if question else self._reserve(recipient, target_name)
         question_reservation: Reservation | None = None
+        original_lock_waited = False
         context: DelegationContext | None = None
         deadline = asyncio.get_running_loop().time() + send_timeout
         try:
@@ -619,7 +620,12 @@ class InterAgentBus:
                     question_reservation = self._gates.reserve(recipient, session_chat, name)
                     return question_reservation
 
+                def lock_waited() -> None:
+                    nonlocal original_lock_waited
+                    original_lock_waited = True
+
                 kwargs["admission"] = admit_question
+                kwargs["lock_waited"] = lock_waited
                 # Use the dispatch snapshot, not the question's claimed origin.
                 chat_id, topic_id, transport = (
                     question.chat_id,
@@ -668,6 +674,8 @@ class InterAgentBus:
             )
             if question_reservation is not None and question_reservation.waited:
                 queued, ahead = True, question_reservation.ahead
+            elif original_lock_waited:
+                queued, ahead = True, 0
             return response(sender=recipient, text=result_text, queued=queued, ahead=ahead)
 
         except TimeoutError:
