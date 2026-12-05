@@ -299,7 +299,7 @@ available to directives/API metadata.
   - a process registers the longest its request lets it run (`limit_seconds`: the request timeout, or a timeout controller's timeout plus all its extensions)
   - labels `task:`, `ns:`, `interagent:` and `cron:` that registered a limit are stale after twice that limit; every other label (the foreground turn `main`, `dm-topic-title`, memory jobs) and a limit-less one use the default age
   - Gemini registers its own process and passes the same limit; whatever provider ran the call, `ProcessRegistry` remembers the (chat, label) of a stale kill and `CLIService.execute` / `execute_streaming` set `AgentResponse.stale_killed` from it (cleared when a run of that label starts)
-  - the process is marked `stale_killed` before it is killed; the executor copies the mark to `CLIResponse.stale_killed` (or to the final `ResultEvent` when streaming), `CLIService` copies it to `AgentResponse.stale_killed`, and `TaskHub` reports the task as `failed`
+  - the process is marked `stale_killed` before it is killed; the executor copies the mark to `CLIResponse.stale_killed` (or to the final `ResultEvent` when streaming), `CLIService` copies it to `AgentResponse.stale_killed`, and `TaskHub` reports the task as `failed`; inter-agent Named executions and delegation questions answered in the original session also report failure
 
 `TaskHub` uses `kill_for_task(task_id)` before cancelling the asyncio task so streaming subprocess pipes unblock cleanly.
 

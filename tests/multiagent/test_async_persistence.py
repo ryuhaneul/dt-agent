@@ -370,6 +370,48 @@ async def test_recipient_cli_failure_is_persisted_injected_and_counted(tmp_path:
     assert not store.path_for("main", task_id).exists()
 
 
+async def test_recipient_stale_failure_is_persisted_injected_and_counted(tmp_path: Path) -> None:
+    from ductor_bot.cli.types import AgentResponse
+    from ductor_bot.config import AgentConfig
+    from ductor_bot.orchestrator.core import Orchestrator
+    from ductor_bot.workspace.paths import DuctorPaths
+
+    ia, message_bus, transport = _setup_bus(tmp_path)
+    home = tmp_path / "recipient"
+    home.mkdir()
+    recipient = Orchestrator(
+        AgentConfig(allowed_user_ids=[12345], model="sonnet"),
+        DuctorPaths(home),
+        agent_name="alpha.v2",
+    )
+    recipient._cli_service.execute = AsyncMock(
+        return_value=AgentResponse(result="partial", stale_killed=True)
+    )
+    ia._agents["alpha.v2"].bot.orchestrator = recipient
+    deliver = ia._async_result_handlers["main"]
+    store = AsyncRecordStore(tmp_path)
+    observed = []
+
+    async def inspect_and_deliver(result: AsyncInterAgentResult) -> DeliveryOutcome:
+        observed.append((store.load("main", result.task_id)["status"], result.failure_count))
+        return await deliver(result)
+
+    ia.set_async_result_handler("main", inspect_and_deliver)
+    task_id = ia.send_async("main", "alpha.v2", "Original request")
+    assert task_id is not None
+    await ia._async_tasks[task_id].asyncio_task
+    assert observed == [("failed", 1)]
+    prompt = message_bus._injector.inject_prompt.await_args.args[0]
+    assert "ASYNC INTER-AGENT FAILURE" in prompt
+    assert (
+        "[FAILURE REASON]\nThe recipient's CLI run was stopped by stale-process cleanup; "
+        "the request may have been partly carried out. Output before termination: partial\n"
+        "[END FAILURE REASON]"
+    ) in prompt
+    transport.deliver.assert_awaited_once()
+    assert not store.path_for("main", task_id).exists()
+
+
 async def test_receiver_stopped_before_completion_is_preserved(tmp_path: Path) -> None:
     import asyncio
 

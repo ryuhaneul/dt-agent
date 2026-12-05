@@ -952,6 +952,95 @@ async def test_recipient_run_result(
     assert _clean(bus)
 
 
+_STALE_REASON = (
+    "The recipient's CLI run was stopped by stale-process cleanup; "
+    "the request may have been partly carried out."
+)
+
+
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        pytest.param(
+            AgentResponse(result="partial", stale_killed=True),
+            _STALE_REASON + " Output before termination: partial",
+            id="partial",
+        ),
+        pytest.param(AgentResponse(result="", stale_killed=True), _STALE_REASON, id="empty"),
+        pytest.param(
+            AgentResponse(result="partial", stale_killed=True, is_error=True),
+            _STALE_REASON + " Output before termination: partial",
+            id="error",
+        ),
+        pytest.param(
+            AgentResponse(result="partial", stale_killed=True, timed_out=True),
+            "The recipient's CLI run timed out before it produced a reply; "
+            "the request may have been partly carried out.",
+            id="timeout",
+        ),
+        pytest.param(
+            AgentResponse(result="No conversation found", stale_killed=True, is_error=True),
+            _STALE_REASON + " Output before termination: No conversation found",
+            id="invalid-session",
+        ),
+    ],
+)
+async def test_recipient_stale_run(tmp_path: Path, response: AgentResponse, expected: str) -> None:
+    bus, _, orchs, _ = _make(tmp_path)
+    worker = orchs["worker"]
+    assert (await bus.send("main", "worker", "\nseed\n", lane="x")).success
+    name = interagent_session_name("main", 0, None, "x")
+    original = worker._named_sessions.get(12345, name)
+    execute = AsyncMock(
+        side_effect=[response, AgentResponse(result="retried", session_id="replacement")]
+    )
+    worker._cli_service.execute = execute
+    reply = await bus.send("main", "worker", "work", lane="x")
+    execute.assert_awaited_once()
+    assert worker._named_sessions.get(12345, name) is original
+    assert not reply.success
+    assert reply.text == ""
+    assert reply.error == expected
+    assert _clean(bus)
+
+
+@pytest.mark.parametrize("session_id", [None, "final"], ids=["no-id", "with-id"])
+async def test_recipient_stale_run_settles_session(tmp_path: Path, session_id: str | None) -> None:
+    bus, _, orchs, _ = _make(tmp_path)
+    worker = orchs["worker"]
+    worker._cli_service.execute = AsyncMock(
+        return_value=AgentResponse(result="partial", stale_killed=True, session_id=session_id)
+    )
+    await bus.send("main", "worker", "work", lane="x")
+    ns = worker._named_sessions.get(12345, interagent_session_name("main", 0, None, "x"))
+    assert ns is not None
+    assert ns.status == "idle"
+    assert ns.session_id == (session_id or "")
+
+
+async def test_recipient_retry_stale_run(tmp_path: Path) -> None:
+    bus, _, orchs, results = _make(tmp_path)
+    worker = orchs["worker"]
+    assert (await bus.send("main", "worker", "\nseed\n", lane="x")).success
+    execute = AsyncMock(
+        side_effect=[
+            AgentResponse(result="No conversation found with session ID: sid-seed", is_error=True),
+            AgentResponse(result="partial", stale_killed=True),
+        ]
+    )
+    worker._cli_service.execute = execute
+    _send(bus, "work", lane="x")
+    await _all_done(bus)
+    assert execute.await_count == 2
+    assert len(results) == 1
+    result = results[0]
+    assert "was stale" in result.provider_switch_notice
+    assert not result.success
+    assert result.result_text == ""
+    assert result.error == _STALE_REASON + " Output before termination: partial"
+    assert _clean(bus)
+
+
 @pytest.mark.parametrize(
     ("scenario", "expected"),
     [
@@ -1121,6 +1210,59 @@ async def test_question_original_lock_acquisition(tmp_path: Path, scenario: str)
         await _all_done(bus)
         assert _clean(bus)
         assert bus._gates.stats("main") == (0, 0, 0)
+
+
+@pytest.mark.parametrize("timed_out", [False, True], ids=["stale", "timeout"])
+async def test_question_original_stale_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, timed_out: bool
+) -> None:
+    from ductor_bot.bus.lock_pool import LockPool
+    from tests.multiagent.test_delegation_context import seed_topic
+
+    bus, rec, orchs, _ = _make(tmp_path)
+    main = orchs["main"]
+    key, _ = await seed_topic(main)
+    main._lock_pool = LockPool()
+    execute = AsyncMock(
+        return_value=AgentResponse(
+            result="partial", stale_killed=True, timed_out=timed_out, session_id="source-42"
+        )
+    )
+    main._cli_service.execute = execute
+    update = AsyncMock(wraps=injection._update_session)
+    monkeypatch.setattr(injection, "_update_session", update)
+    rec.gate("delegation")
+    delegation_id = bus.send_async(
+        "main",
+        "worker",
+        "\ndelegation\n",
+        opts=AsyncSendOptions(
+            chat_id=key.chat_id,
+            topic_id=key.topic_id,
+            source_session_kind="foreground",
+            silent=True,
+        ),
+    )
+    try:
+        await _until(lambda: "start:delegation" in rec.events)
+        reply = await bus.send("worker", "main", "question", delegation_id=delegation_id)
+        execute.assert_awaited_once()
+        assert execute.call_args.args[0].resume_session == "source-42"
+        assert main._named_sessions.list_active(12345) == []
+        assert not reply.success
+        assert reply.text == ""
+        expected = (
+            "injected turn did not complete (timeout)"
+            if timed_out
+            else _STALE_REASON + " Output before termination: partial"
+        )
+        assert reply.error == "InjectionIncomplete: " + expected
+        update.assert_awaited_once()
+        assert update.await_args.kwargs["counts_as_activity"] is False
+    finally:
+        rec.gate("delegation").set()
+        await _all_done(bus)
+    assert _clean(bus)
 
 
 @pytest.mark.parametrize(

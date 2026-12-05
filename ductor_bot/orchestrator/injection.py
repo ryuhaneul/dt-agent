@@ -106,6 +106,16 @@ def _transport_id(value: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _stale_run_reason(result: str) -> str:
+    error = (
+        "The recipient's CLI run was stopped by stale-process cleanup; "
+        "the request may have been partly carried out."
+    )
+    if result.strip():
+        error += f" Output before termination: {result}"
+    return error
+
+
 async def _inject_prompt(  # noqa: PLR0913
     orch: Orchestrator,
     prompt: str,
@@ -119,6 +129,7 @@ async def _inject_prompt(  # noqa: PLR0913
     result_origin: str = "",
     broadcast_ref: str = "",
     counts_as_activity: bool = True,
+    stale_is_failure: bool = False,
     private_task_question: bool = False,
     autocompact: AutocompactValue | None = None,
 ) -> str:
@@ -185,10 +196,15 @@ async def _inject_prompt(  # noqa: PLR0913
 
     if active and response:
         # A failed or timed-out turn is stored like any turn, but never as user activity.
-        completed = not (response.is_error or response.timed_out)
+        completed = not (
+            response.is_error or response.timed_out or (stale_is_failure and response.stale_killed)
+        )
         await _update_session(
             orch, active, response, counts_as_activity=counts_as_activity and completed
         )
+
+    if response and stale_is_failure and response.stale_killed and not response.timed_out:
+        raise InjectionIncomplete(_stale_run_reason(response.result))
 
     if response and (response.is_error or response.timed_out):
         # An error or timeout is no reply: do not hand its (usually empty) text on as one.
@@ -375,6 +391,7 @@ async def _answer_async_delegation_question(
             topic_id=key.topic_id,
             transport=transport,
             session_transport=key.transport,
+            stale_is_failure=True,
         )
     finally:
         if acquired:
@@ -644,7 +661,7 @@ async def _interagent_session_turn(  # noqa: PLR0913, PLR0915, PLR0912, C901
     # ONCE with a fresh session so async inter-agent sends don't silently
     # fail. The recovery is visible: it emits a WARNING log AND prepends a
     # notice to provider_switch_notice so the caller sees what happened.
-    if _is_invalid_session(response):
+    if not response.stale_killed and _is_invalid_session(response):
         stale_id = ns.session_id
         logger.warning(
             "Inter-agent session stale (from=%s session=%s stale_id=%s) -- "
@@ -720,12 +737,14 @@ async def _interagent_session_turn(  # noqa: PLR0913, PLR0915, PLR0912, C901
         )
     else:
         _settle(ns)
-    if response and (response.timed_out or response.is_error):
+    if response and (response.timed_out or response.stale_killed or response.is_error):
         if response.timed_out:
             error = (
                 "The recipient's CLI run timed out before it produced a reply; "
                 "the request may have been partly carried out."
             )
+        elif response.stale_killed:
+            error = _stale_run_reason(response.result)
         else:
             error = (
                 "The recipient's CLI run ended in an error; "
