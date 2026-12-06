@@ -669,14 +669,19 @@ async def test_close_kills_running_native_probe_group(rig, tmp_path, monkeypatch
     pids = [int(path.read_text()) for path in pid_files]
     await asyncio.wait_for(manager.close(), 0.5)
     assert process.returncode is not None
-    for pid in pids:
+
+    def killed(pid):
         # The process can be reaped between the check and the read.
         try:
             state = Path(f"/proc/{pid}/stat").read_text().split()[2]
         except (FileNotFoundError, ProcessLookupError):
-            continue
+            return True
         # A killed process is a zombie (Z) or already being released (X).
-        assert state in {"Z", "X"}
+        return state in {"Z", "X"}
+
+    # The signal is sent before close() returns, but a process dies only when it next runs:
+    # on a busy machine it can still be seen running (R) for a moment.
+    await until(lambda: all(killed(pid) for pid in pids))
 
 
 @pytest.mark.parametrize(
