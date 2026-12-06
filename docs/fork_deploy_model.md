@@ -20,8 +20,8 @@ When the build argument `DUCTOR_CLAUDE_AUTO_MEMORY` is `off`, the image also ins
 
 ## Development and verification
 
-Work in a separate Git worktree. Keep the operating worktree on its
-deployment branch. Use Python 3.11 and install the repository in a
+Work in a separate Git worktree. Keep the operating worktree pinned to the release tag
+selected by `scripts/update.sh`. Use Python 3.11 and install the repository in a
 worktree-specific virtual environment for tests and static checks.
 `scripts/verify-clean-clone.sh` now verifies a committed ref in an isolated
 clone/home/project. Its offline stages require no live bot token (image builds
@@ -39,12 +39,15 @@ run a second polling process with the same bot token.
 
 ## Deployment
 
-`scripts/update.sh` fetches `origin`, compares the current tracking branch,
-uses `git pull --ff-only`, warns about observed active work, prompts before
+`scripts/update.sh` fetches tags from `origin` and switches to the specified
+vX.Y.Z release tag, or the highest vX.Y.Z tag by default (detached HEAD).
+Run `./scripts/update.sh` or `./scripts/update.sh v1.5.16`; other arguments
+exit 2. It warns about observed active work, prompts before
 replacement when the bot container exists, and builds/swaps both services.
-`scripts/rebuild.sh` builds/swaps without pulling source or prompting for active
+For non-release code, check out the branch or commit manually and use
+`scripts/rebuild.sh`, which builds/swaps without pulling source or prompting for active
 work. Both refresh CLI packages through the image's build path; neither provides
-an automatic rollback. Home files persist, but running work can be interrupted
+an automatic rollback, but an earlier release tag can be specified to downgrade. Home files persist, but running work can be interrupted
 and delivery/recovery has known limits.
 
 Use the [installation guide](installation.md) for a new deployment. The operating Compose project,

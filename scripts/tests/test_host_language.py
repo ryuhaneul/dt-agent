@@ -246,13 +246,13 @@ class MaintenanceScriptTests(unittest.TestCase):
         self.clone = self.make_clone()
 
     def git(self, *args, cwd):
-        subprocess.run(['git', *args], cwd=cwd, env=dict({name: value for name, value in os.environ.items()
+        return subprocess.run(['git', *args], cwd=cwd, env=dict({name: value for name, value in os.environ.items()
                                 if name not in {'GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS'}
                                 and not name.startswith(('GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_'))},
                                 **GIT_IDENTITY), check=True,
                        capture_output=True)
 
-    def make_clone(self):
+    def make_clone(self, release=True):
         origin, seed, clone = self.root / 'origin.git', self.root / 'seed', self.root / 'clone'
         self.git('init', '-q', '--bare', '--initial-branch=main', str(origin), cwd=self.root)
         seed.mkdir()
@@ -263,8 +263,10 @@ class MaintenanceScriptTests(unittest.TestCase):
             (seed / 'scripts' / name).write_text((SCRIPTS / name).read_text(encoding='utf-8'), encoding='utf-8')
         self.git('add', '-A', cwd=seed)
         self.git('commit', '-q', '-m', 'one', cwd=seed)
+        if release:
+            self.git('tag', 'v1.0.0', cwd=seed)
         self.git('remote', 'add', 'origin', str(origin), cwd=seed)
-        self.git('push', '-q', 'origin', 'main', cwd=seed)
+        self.git('push', '-q', 'origin', 'main', '--tags', cwd=seed)
         self.git('clone', '-q', str(origin), str(clone), cwd=self.root)
         self.seed = seed
         return clone
@@ -278,17 +280,22 @@ class MaintenanceScriptTests(unittest.TestCase):
                                capture_output=True, text=True).stdout.split()[0]
         self.git('reset', '-q', '--hard', first, cwd=self.clone)
 
-    def publish(self, touch_scripts=False):
-        (self.seed / 'README').write_text('two\n')
+    def publish(self, touch_scripts=False, tag='v1.0.1', annotated=False):
+        (self.seed / 'README').write_text((self.seed / 'README').read_text() + 'next\n')
         if touch_scripts:
             for name in MAINTENANCE:
                 with (self.seed / 'scripts' / name).open('a', encoding='utf-8') as handle:
                     handle.write('# touched\n')
         self.git('add', '-A', cwd=self.seed)
         self.git('commit', '-q', '-m', 'two', cwd=self.seed)
-        self.git('push', '-q', 'origin', 'main', cwd=self.seed)
+        if tag:
+            if annotated:
+                self.git('tag', '-a', tag, '-m', tag, cwd=self.seed)
+            else:
+                self.git('tag', tag, cwd=self.seed)
+        self.git('push', '-q', 'origin', 'main', '--tags', cwd=self.seed)
 
-    def run_script(self, name, stdin='', language=None, locale='C', **extra):
+    def run_script(self, name, stdin='', language=None, locale='C', args=(), **extra):
         config = self.home / 'config/config.json'
         config.unlink(missing_ok=True)
         if language:
@@ -298,7 +305,7 @@ class MaintenanceScriptTests(unittest.TestCase):
                'FAKE_LOG': str(self.log), 'GIT_CONFIG_GLOBAL': '/dev/null',
                'PATH': str(self.bin) + os.pathsep + '/usr/bin' + os.pathsep + '/bin'}
         env.update(extra)
-        result = subprocess.run(['/bin/bash', str(self.clone / 'scripts' / name)], input=stdin, env=env,
+        result = subprocess.run(['/bin/bash', str(self.clone / 'scripts' / name), *args], input=stdin, env=env,
                                 capture_output=True, text=True, timeout=60, cwd=self.root, check=False)
         calls = self.log.read_text().splitlines() if self.log.exists() else []
         return result, [c for c in calls if not c.startswith('docker inspect')]
@@ -408,6 +415,244 @@ class MaintenanceScriptTests(unittest.TestCase):
                 self.assertTrue((self.clone / 'scripts/update.sh').read_text().endswith('# touched\n'))
                 self.assertTrue(any('up -d' in c for c in log))
                 self.assertIn(self.message('update', 'h_status', language), result.stdout)
+
+    def revision(self, ref='HEAD', cwd=None):
+        return self.git('rev-parse', ref, cwd=cwd or self.clone).stdout.decode().strip()
+
+    def test_update_latest_release_ignores_unreleased_commits(self):
+        self.publish()
+        latest = self.revision('HEAD', self.seed)
+        self.publish(tag=None)
+        env_file = self.clone / '.env'
+        env_file.write_text('COMPOSE_PROFILES=other\n')
+        result, log = self.run_script('update.sh', 'y\ny\n', language='en')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.revision(), latest)
+        self.assertNotEqual(self.revision(), self.revision('origin/main'))
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git('symbolic-ref', '-q', 'HEAD', cwd=self.clone)
+        self.assertTrue(any('build' in c for c in log))
+        self.assertTrue(any('up -d' in c for c in log))
+        self.assertIn(self.message('update', 'target_release', 'en', 'v1.0.1'), result.stdout)
+        self.assertEqual(env_file.read_text(), 'COMPOSE_PROFILES=other\n')
+
+    def test_update_sorts_release_versions_and_ignores_other_tags(self):
+        self.publish(tag='v1.9.0')
+        self.publish(tag='v1.10.0')
+        latest = self.revision('HEAD', self.seed)
+        for tag in ('v2.0.0-rc1', 'v3', 'nightly'):
+            self.publish(tag=tag)
+        result, log = self.run_script('update.sh', 'y\ny\n', language='en')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.revision(), latest)
+        self.assertTrue(any('build' in c for c in log))
+
+    def test_update_can_downgrade_to_older_release(self):
+        self.publish()
+        self.run_script('update.sh', 'y\ny\n', language='en')
+        result, log = self.run_script('update.sh', 'y\ny\n', language='en', args=('v1.0.0',))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.revision(), self.revision('v1.0.0'))
+        self.assertIn(self.message('update', 'removed_commits', 'en'), result.stdout)
+        self.assertNotIn(self.message('update', 'new_commits', 'en'), result.stdout)
+        self.assertTrue(any('build' in c for c in log))
+
+    def test_update_selects_explicit_middle_release(self):
+        self.publish()
+        self.publish(tag='v1.0.2')
+        result, log = self.run_script('update.sh', 'y\ny\n', language='en', args=('v1.0.1',))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.revision(), self.revision('v1.0.1'))
+        self.assertTrue(any('build' in c for c in log))
+
+    def test_update_resolves_annotated_release_to_commit(self):
+        self.publish(annotated=True)
+        result, log = self.run_script('update.sh', 'y\ny\n', language='en')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.revision(), self.revision('v1.0.1^{commit}'))
+        self.assertTrue(any('build' in c for c in log))
+        result, log = self.run_script('update.sh', 'n\n', language='en')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.message('update', 'up_to_date', 'en'), result.stdout)
+        self.assertEqual(log, [])
+
+    def test_update_rejects_missing_release(self):
+        before = self.revision()
+        result, log = self.run_script('update.sh', language='en', args=('v9.9.9',))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(self.message('update', 'err_no_tag', 'en', 'v9.9.9'), result.stderr)
+        self.assertEqual(log, [])
+        self.assertEqual(self.revision(), before)
+
+    def test_update_rejects_origin_without_releases(self):
+        self.root = self.root / 'no-releases'
+        self.root.mkdir()
+        self.clone = self.make_clone(release=False)
+        before = self.revision()
+        result, log = self.run_script('update.sh', language='en')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(self.message('update', 'err_no_release', 'en'), result.stderr)
+        self.assertEqual(log, [])
+        self.assertEqual(self.revision(), before)
+
+    def test_update_rejects_invalid_arguments(self):
+        before = self.revision()
+        for args in (('main',), ('--help',), ('v1.0',), ('v1.0.0', 'v1.0.1')):
+            with self.subTest(args=args):
+                result, log = self.run_script('update.sh', language='en', args=args)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(self.message('update', 'err_usage', 'en'), result.stderr)
+                self.assertEqual(log, [])
+                self.assertEqual(self.revision(), before)
+
+    def test_update_from_detached_head_to_new_release(self):
+        self.publish()
+        result, log = self.run_script('update.sh', 'y\ny\n', language='en')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git('symbolic-ref', '-q', 'HEAD', cwd=self.clone)
+        self.publish(tag='v1.0.2')
+        result, log = self.run_script('update.sh', 'y\ny\n', language='en')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.revision(), self.revision('v1.0.2'))
+        self.assertTrue(any('build' in c for c in log))
+
+    def test_update_release_messages_follow_language(self):
+        self.publish()
+        for language in ('en', 'ko'):
+            with self.subTest(language=language):
+                result, log = self.run_script('update.sh', 'y\ny\n', language=language)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                result, log = self.run_script('update.sh', 'y\ny\n', language=language, args=('v1.0.0',))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.revision(), self.revision('v1.0.0'))
+                self.assertIn(self.message('update', 'removed_commits', language), result.stdout)
+                self.assertNotIn(self.message('update', 'new_commits', language), result.stdout)
+                self.assertTrue(any('build' in c for c in log))
+                result, log = self.run_script('update.sh', language=language, args=('v9.9.9',))
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(self.message('update', 'err_no_tag', language, 'v9.9.9'), result.stderr)
+                self.assertEqual(log, [])
+                self.assertEqual(self.revision(), self.revision('v1.0.0'))
+
+    def test_update_ignores_local_only_release_tags(self):
+        self.publish()
+        self.publish(tag=None)
+        self.git('fetch', 'origin', cwd=self.clone)
+        self.git('tag', 'v99.0.0', 'origin/main', cwd=self.clone)
+        result, log = self.run_script('update.sh', 'y\ny\n', language='en')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.revision(), self.revision('v1.0.1'))
+        self.assertNotEqual(self.revision(), self.revision('v99.0.0'))
+        self.assertIn(self.message('update', 'target_release', 'en', 'v1.0.1'), result.stdout)
+        result, log = self.run_script('update.sh', language='en', args=('v99.0.0',))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(self.message('update', 'err_no_tag', 'en', 'v99.0.0'), result.stderr)
+        self.assertEqual(log, [])
+        self.assertEqual(self.revision(), self.revision('v1.0.1'))
+
+    def test_update_ignores_tags_deleted_from_origin(self):
+        self.publish()
+        self.publish(tag='v1.0.2')
+        self.git('fetch', 'origin', '--tags', cwd=self.clone)
+        self.git('push', 'origin', ':refs/tags/v1.0.2', cwd=self.seed)
+        deleted = self.revision('v1.0.2')
+        result, log = self.run_script('update.sh', 'y\ny\n', language='en')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.revision(), self.revision('v1.0.1'))
+        self.assertEqual(self.revision('v1.0.2'), deleted)
+        result, log = self.run_script('update.sh', language='en', args=('v1.0.2',))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(self.message('update', 'err_no_tag', 'en', 'v1.0.2'), result.stderr)
+        self.assertEqual(log, [])
+        self.assertEqual(self.revision(), self.revision('v1.0.1'))
+
+    def test_update_is_not_blocked_by_moved_non_release_tag(self):
+        self.git('tag', 'nightly', cwd=self.seed)
+        self.git('push', '-q', 'origin', 'nightly', cwd=self.seed)
+        self.git('fetch', 'origin', '--tags', cwd=self.clone)
+        self.publish()
+        latest = self.revision('HEAD', self.seed)
+        self.git('tag', '-f', 'nightly', cwd=self.seed)
+        self.git('push', '-q', '-f', 'origin', 'nightly', cwd=self.seed)
+        result, log = self.run_script('update.sh', 'y\ny\n', language='en')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.revision(), latest)
+
+    def test_update_stops_when_release_tag_moved_on_origin(self):
+        self.publish()
+        self.git('fetch', 'origin', '--tags', cwd=self.clone)
+        self.publish(tag=None)
+        moved = self.revision('HEAD', self.seed)
+        self.git('tag', '-f', 'v1.0.1', cwd=self.seed)
+        self.git('push', '-q', '-f', 'origin', 'v1.0.1', cwd=self.seed)
+        before, fetched = self.revision(), self.revision('v1.0.1')
+        result, log = self.run_script('update.sh', 'y\ny\n', language='en')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('v1.0.1', result.stderr)
+        self.assertEqual(log, [])
+        self.assertEqual(self.revision(), before)
+        self.assertEqual(self.revision('v1.0.1'), fetched)
+        self.git('tag', '-d', 'v1.0.1', cwd=self.clone)
+        result, log = self.run_script('update.sh', 'y\ny\n', language='en')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.revision(), moved)
+
+    def test_update_preserves_ignored_file_when_upgrading(self):
+        (self.seed / '.gitignore').write_text('local-note.txt\n')
+        self.publish()
+        self.git('fetch', 'origin', cwd=self.clone)
+        self.git('checkout', '--detach', 'v1.0.1', cwd=self.clone)
+        (self.seed / '.gitignore').write_text('')
+        (self.seed / 'local-note.txt').write_text('release note\n')
+        self.publish(tag='v1.0.2')
+        local_note = self.clone / 'local-note.txt'
+        local_note.write_text('local note\n')
+        before = self.revision()
+        result, log = self.run_script('update.sh', 'y\ny\n', language='en')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(local_note.read_text(), 'local note\n')
+        self.assertEqual(self.revision(), before)
+        self.assertEqual(log, [])
+        self.assertIn('local-note.txt', result.stderr)
+
+    def test_update_preserves_ignored_file_when_downgrading(self):
+        (self.seed / 'local-note.txt').write_text('release note\n')
+        self.publish()
+        (self.seed / '.gitignore').write_text('local-note.txt\n')
+        self.git('rm', '--cached', 'local-note.txt', cwd=self.seed)
+        self.publish(tag='v1.0.2')
+        self.git('fetch', 'origin', cwd=self.clone)
+        self.git('checkout', '--detach', 'v1.0.2', cwd=self.clone)
+        local_note = self.clone / 'local-note.txt'
+        local_note.write_text('local note\n')
+        before = self.revision()
+        result, log = self.run_script('update.sh', 'y\ny\n', language='en', args=('v1.0.1',))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(local_note.read_text(), 'local note\n')
+        self.assertEqual(self.revision(), before)
+        self.assertEqual(log, [])
+        self.assertIn('local-note.txt', result.stderr)
+
+    def test_update_preserves_ignored_file_on_diverged_branch(self):
+        (self.seed / '.gitignore').write_text('local-note.txt\n')
+        self.publish()
+        self.git('fetch', 'origin', cwd=self.clone)
+        self.git('merge', '--ff-only', 'origin/main', cwd=self.clone)
+        (self.clone / 'README').write_text('local commit\n')
+        self.git('commit', '-am', 'local commit', cwd=self.clone)
+        (self.seed / '.gitignore').write_text('')
+        (self.seed / 'local-note.txt').write_text('release note\n')
+        self.publish(tag='v1.0.2')
+        local_note = self.clone / 'local-note.txt'
+        local_note.write_text('local note\n')
+        before = self.revision()
+        result, log = self.run_script('update.sh', 'y\ny\n', language='en')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(local_note.read_text(), 'local note\n')
+        self.assertEqual(self.revision(), before)
+        self.assertEqual(log, [])
+        self.assertIn('local-note.txt', result.stderr)
 
 
 if __name__ == '__main__':

@@ -21,7 +21,13 @@ ABORTED_BUILT = (
 )
 FAKE_GIT = """#!/bin/sh
 printf 'git %s\\n' "$*" >> "$FAKE_LOG"
-if [ "$1" = rev-parse ]; then
+if [ "$1" = ls-remote ]; then
+    printf '0123456789abcdef0123456789abcdef01234567\\trefs/tags/v1.0.0\\n'
+elif [ "$1" = tag ]; then
+    printf 'v1.0.0\\n'
+elif [ "$1" = rev-list ]; then
+    printf '1\\n'
+elif [ "$1" = rev-parse ]; then
     if [ "$2" = HEAD ]; then printf 'old\\n'; else printf 'new\\n'; fi
 fi
 exit 0

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Update ductor: git pull + rebuild + restart.
+# Update ductor: switch to a release tag + rebuild + restart.
+# Usage: ./scripts/update.sh [vX.Y.Z]
+# Without a tag, select the latest vX.Y.Z release tag.
 #
 # Safety notes:
-#   - Running container keeps using the baked image until swap — git pull
-#     alone is safe during operation.
+#   - Running container keeps using the baked image until swap.
 #   - `docker compose build` builds a new image without touching the running
 #     container (no downtime during build).
 #   - `docker compose up -d` swaps the container (seconds of downtime).
@@ -33,11 +34,16 @@ say_err() { say "$@" >&2; }
 update_text_en() {
     case "$1" in
         err_local_changes) printf '%s' $'Error: local changes detected. Commit or stash before updating.' ;;
+        err_usage) printf '%s' $'Usage: ./scripts/update.sh [vX.Y.Z]' ;;
+        err_no_release) printf '%s' $'Error: no release tag (vX.Y.Z) was found after fetching origin.' ;;
+        err_no_tag) printf '%s' $'Error: release tag not found after fetching origin: {1}' ;;
         h_current) printf '%s' $'=== Current HEAD ===' ;;
         h_pulling) printf '%s' $'=== Pulling upstream ===' ;;
-        up_to_date) printf '%s' $'Already up to date.' ;;
+        target_release) printf '%s' $'Release: {1}' ;;
+        up_to_date) printf '%s' $'Already on this release.' ;;
         prompt_rebuild) printf '%s' $'Rebuild anyway? [y/N] ' ;;
         new_commits) printf '%s' $'New commits:' ;;
+        removed_commits) printf '%s' $'Commits not in this release:' ;;
         warn_inflight) printf '%s' $'WARN: {1} in-flight turn(s) will be interrupted.' ;;
         warn_tasks) printf '%s' $'WARN: {1} background task(s) will be killed (can be resumed after restart).' ;;
         prompt_proceed) printf '%s' $'Proceed with rebuild and restart? [y/N] ' ;;
@@ -55,11 +61,16 @@ update_text_en() {
 update_text_de() {
     case "$1" in
         err_local_changes) printf '%s' $'Fehler: Lokale Änderungen gefunden. Committe oder stashe sie vor dem Update.' ;;
+        err_usage) printf '%s' $'Aufruf: ./scripts/update.sh [vX.Y.Z]' ;;
+        err_no_release) printf '%s' $'Fehler: Nach dem Abrufen von origin wurde kein Release-Tag (vX.Y.Z) gefunden.' ;;
+        err_no_tag) printf '%s' $'Fehler: Release-Tag nach dem Abrufen von origin nicht gefunden: {1}' ;;
         h_current) printf '%s' $'=== Aktueller HEAD ===' ;;
         h_pulling) printf '%s' $'=== Änderungen werden geholt ===' ;;
-        up_to_date) printf '%s' $'Bereits auf dem neuesten Stand.' ;;
+        target_release) printf '%s' $'Release: {1}' ;;
+        up_to_date) printf '%s' $'Bereits auf diesem Release.' ;;
         prompt_rebuild) printf '%s' $'Trotzdem neu bauen? [y/N] ' ;;
         new_commits) printf '%s' $'Neue Commits:' ;;
+        removed_commits) printf '%s' $'Commits, die in diesem Release fehlen:' ;;
         warn_inflight) printf '%s' $'WARNUNG: {1} laufende Antwort(en) werden unterbrochen.' ;;
         warn_tasks) printf '%s' $'WARNUNG: {1} Hintergrundaufgabe(n) werden beendet (nach dem Neustart fortsetzbar).' ;;
         prompt_proceed) printf '%s' $'Neu bauen und neu starten? [y/N] ' ;;
@@ -77,11 +88,16 @@ update_text_de() {
 update_text_es() {
     case "$1" in
         err_local_changes) printf '%s' $'Error: hay cambios locales. Haz commit o stash antes de actualizar.' ;;
+        err_usage) printf '%s' $'Uso: ./scripts/update.sh [vX.Y.Z]' ;;
+        err_no_release) printf '%s' $'Error: no se encontró ninguna etiqueta de versión (vX.Y.Z) tras descargar de origin.' ;;
+        err_no_tag) printf '%s' $'Error: no se encontró la etiqueta de versión tras descargar de origin: {1}' ;;
         h_current) printf '%s' $'=== HEAD actual ===' ;;
         h_pulling) printf '%s' $'=== Descargando cambios ===' ;;
-        up_to_date) printf '%s' $'Ya está actualizado.' ;;
+        target_release) printf '%s' $'Versión: {1}' ;;
+        up_to_date) printf '%s' $'Ya está en esta versión.' ;;
         prompt_rebuild) printf '%s' $'¿Reconstruir de todos modos? [y/N] ' ;;
         new_commits) printf '%s' $'Commits nuevos:' ;;
+        removed_commits) printf '%s' $'Commits que no están en esta versión:' ;;
         warn_inflight) printf '%s' $'AVISO: {1} turno(s) en curso se interrumpirán.' ;;
         warn_tasks) printf '%s' $'AVISO: {1} tarea(s) en segundo plano se terminarán (se pueden reanudar tras el reinicio).' ;;
         prompt_proceed) printf '%s' $'¿Continuar con la reconstrucción y el reinicio? [y/N] ' ;;
@@ -99,11 +115,16 @@ update_text_es() {
 update_text_fr() {
     case "$1" in
         err_local_changes) printf '%s' $'Erreur : modifications locales détectées. Valide-les ou mets-les de côté avant la mise à jour.' ;;
+        err_usage) printf '%s' $'Utilisation : ./scripts/update.sh [vX.Y.Z]' ;;
+        err_no_release) printf '%s' $'Erreur : aucune étiquette de version (vX.Y.Z) trouvée après la récupération depuis origin.' ;;
+        err_no_tag) printf '%s' $'Erreur : étiquette de version introuvable après la récupération depuis origin : {1}' ;;
         h_current) printf '%s' $'=== HEAD actuel ===' ;;
         h_pulling) printf '%s' $'=== Récupération des changements ===' ;;
-        up_to_date) printf '%s' $'Déjà à jour.' ;;
+        target_release) printf '%s' $'Version : {1}' ;;
+        up_to_date) printf '%s' $'Déjà sur cette version.' ;;
         prompt_rebuild) printf '%s' $'Reconstruire quand même ? [y/N] ' ;;
         new_commits) printf '%s' $'Nouveaux commits :' ;;
+        removed_commits) printf '%s' $'Commits absents de cette version :' ;;
         warn_inflight) printf '%s' $'ATTENTION : {1} tour(s) en cours seront interrompus.' ;;
         warn_tasks) printf '%s' $'ATTENTION : {1} tâche(s) de fond seront arrêtées (reprise possible après le redémarrage).' ;;
         prompt_proceed) printf '%s' $'Reconstruire et redémarrer ? [y/N] ' ;;
@@ -121,11 +142,16 @@ update_text_fr() {
 update_text_id() {
     case "$1" in
         err_local_changes) printf '%s' $'Kesalahan: ada perubahan lokal. Commit atau stash sebelum memperbarui.' ;;
+        err_usage) printf '%s' $'Penggunaan: ./scripts/update.sh [vX.Y.Z]' ;;
+        err_no_release) printf '%s' $'Kesalahan: tidak ada tag rilis (vX.Y.Z) setelah mengambil dari origin.' ;;
+        err_no_tag) printf '%s' $'Kesalahan: tag rilis tidak ditemukan setelah mengambil dari origin: {1}' ;;
         h_current) printf '%s' $'=== HEAD saat ini ===' ;;
         h_pulling) printf '%s' $'=== Mengambil pembaruan ===' ;;
-        up_to_date) printf '%s' $'Sudah yang terbaru.' ;;
+        target_release) printf '%s' $'Rilis: {1}' ;;
+        up_to_date) printf '%s' $'Sudah di rilis ini.' ;;
         prompt_rebuild) printf '%s' $'Tetap bangun ulang? [y/N] ' ;;
         new_commits) printf '%s' $'Commit baru:' ;;
+        removed_commits) printf '%s' $'Commit yang tidak ada di rilis ini:' ;;
         warn_inflight) printf '%s' $'PERINGATAN: {1} giliran yang sedang berjalan akan terputus.' ;;
         warn_tasks) printf '%s' $'PERINGATAN: {1} tugas latar belakang akan dihentikan (dapat dilanjutkan setelah restart).' ;;
         prompt_proceed) printf '%s' $'Lanjutkan bangun ulang dan restart? [y/N] ' ;;
@@ -143,11 +169,16 @@ update_text_id() {
 update_text_nl() {
     case "$1" in
         err_local_changes) printf '%s' $'Fout: lokale wijzigingen gevonden. Commit of stash ze vóór de update.' ;;
+        err_usage) printf '%s' $'Gebruik: ./scripts/update.sh [vX.Y.Z]' ;;
+        err_no_release) printf '%s' $'Fout: geen releasetag (vX.Y.Z) gevonden na het ophalen van origin.' ;;
+        err_no_tag) printf '%s' $'Fout: releasetag niet gevonden na het ophalen van origin: {1}' ;;
         h_current) printf '%s' $'=== Huidige HEAD ===' ;;
         h_pulling) printf '%s' $'=== Wijzigingen ophalen ===' ;;
-        up_to_date) printf '%s' $'Al up-to-date.' ;;
+        target_release) printf '%s' $'Release: {1}' ;;
+        up_to_date) printf '%s' $'Al op deze release.' ;;
         prompt_rebuild) printf '%s' $'Toch opnieuw bouwen? [y/N] ' ;;
         new_commits) printf '%s' $'Nieuwe commits:' ;;
+        removed_commits) printf '%s' $'Commits die niet in deze release zitten:' ;;
         warn_inflight) printf '%s' $'WAARSCHUWING: {1} lopende beurt(en) worden onderbroken.' ;;
         warn_tasks) printf '%s' $'WAARSCHUWING: {1} achtergrondtaak/-taken worden beëindigd (hervatbaar na de herstart).' ;;
         prompt_proceed) printf '%s' $'Doorgaan met opnieuw bouwen en herstarten? [y/N] ' ;;
@@ -165,11 +196,16 @@ update_text_nl() {
 update_text_pt() {
     case "$1" in
         err_local_changes) printf '%s' $'Erro: há alterações locais. Faça commit ou stash antes de atualizar.' ;;
+        err_usage) printf '%s' $'Uso: ./scripts/update.sh [vX.Y.Z]' ;;
+        err_no_release) printf '%s' $'Erro: nenhuma tag de versão (vX.Y.Z) encontrada após baixar de origin.' ;;
+        err_no_tag) printf '%s' $'Erro: tag de versão não encontrada após baixar de origin: {1}' ;;
         h_current) printf '%s' $'=== HEAD atual ===' ;;
         h_pulling) printf '%s' $'=== Baixando alterações ===' ;;
-        up_to_date) printf '%s' $'Já está atualizado.' ;;
+        target_release) printf '%s' $'Versão: {1}' ;;
+        up_to_date) printf '%s' $'Já está nesta versão.' ;;
         prompt_rebuild) printf '%s' $'Reconstruir mesmo assim? [y/N] ' ;;
         new_commits) printf '%s' $'Novos commits:' ;;
+        removed_commits) printf '%s' $'Commits que não estão nesta versão:' ;;
         warn_inflight) printf '%s' $'AVISO: {1} turno(s) em andamento serão interrompidos.' ;;
         warn_tasks) printf '%s' $'AVISO: {1} tarefa(s) em segundo plano serão encerradas (podem ser retomadas após o reinício).' ;;
         prompt_proceed) printf '%s' $'Continuar com a reconstrução e o reinício? [y/N] ' ;;
@@ -187,11 +223,16 @@ update_text_pt() {
 update_text_ru() {
     case "$1" in
         err_local_changes) printf '%s' $'Ошибка: есть локальные изменения. Закоммить или спрячь их перед обновлением.' ;;
+        err_usage) printf '%s' $'Использование: ./scripts/update.sh [vX.Y.Z]' ;;
+        err_no_release) printf '%s' $'Ошибка: после получения из origin не найдено ни одного тега релиза (vX.Y.Z).' ;;
+        err_no_tag) printf '%s' $'Ошибка: после получения из origin тег релиза не найден: {1}' ;;
         h_current) printf '%s' $'=== Текущий HEAD ===' ;;
         h_pulling) printf '%s' $'=== Получение изменений ===' ;;
-        up_to_date) printf '%s' $'Уже актуально.' ;;
+        target_release) printf '%s' $'Релиз: {1}' ;;
+        up_to_date) printf '%s' $'Уже на этом релизе.' ;;
         prompt_rebuild) printf '%s' $'Всё равно пересобрать? [y/N] ' ;;
         new_commits) printf '%s' $'Новые коммиты:' ;;
+        removed_commits) printf '%s' $'Коммиты, которых нет в этом релизе:' ;;
         warn_inflight) printf '%s' $'ВНИМАНИЕ: активных ходов будет прервано: {1}.' ;;
         warn_tasks) printf '%s' $'ВНИМАНИЕ: фоновых задач будет остановлено: {1} (после перезапуска их можно возобновить).' ;;
         prompt_proceed) printf '%s' $'Продолжить пересборку и перезапуск? [y/N] ' ;;
@@ -211,11 +252,16 @@ update_text_ru() {
 update_text_ko() {
     case "$1" in
         err_local_changes) printf '%s' $'오류: 로컬 변경 사항이 있어요. 업데이트 전에 커밋하거나 stash 하세요.' ;;
+        err_usage) printf '%s' $'사용법: ./scripts/update.sh [vX.Y.Z]' ;;
+        err_no_release) printf '%s' $'오류: origin 에서 받은 뒤에도 릴리스 태그(vX.Y.Z)가 없어요.' ;;
+        err_no_tag) printf '%s' $'오류: origin 에서 받은 뒤에도 릴리스 태그를 찾지 못했어요: {1}' ;;
         h_current) printf '%s' $'=== 현재 HEAD ===' ;;
         h_pulling) printf '%s' $'=== 업스트림에서 가져오는 중 ===' ;;
-        up_to_date) printf '%s' $'이미 최신이에요.' ;;
+        target_release) printf '%s' $'릴리스: {1}' ;;
+        up_to_date) printf '%s' $'이미 이 릴리스예요.' ;;
         prompt_rebuild) printf '%s' $'그래도 다시 빌드할까요? [y/N] ' ;;
         new_commits) printf '%s' $'새 커밋:' ;;
+        removed_commits) printf '%s' $'이 릴리스에 없는 커밋:' ;;
         warn_inflight) printf '%s' $'경고: 진행 중인 턴 {1}개가 중단돼요.' ;;
         warn_tasks) printf '%s' $'경고: 백그라운드 작업 {1}개가 종료돼요 (재시작 후 이어서 실행할 수 있어요).' ;;
         prompt_proceed) printf '%s' $'다시 빌드하고 재시작할까요? [y/N] ' ;;
@@ -286,6 +332,12 @@ webchat_profile_enabled() {
     ' .env
 }
 
+RELEASE_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+$'
+if (( $# > 1 )) || { (( $# == 1 )) && [[ ! "$1" =~ $RELEASE_PATTERN ]]; }; then
+    say_err err_usage
+    exit 2
+fi
+
 # 1. Check clean working tree
 if ! git diff --quiet || ! git diff --cached --quiet; then
     say err_local_changes
@@ -299,18 +351,53 @@ git log -1 --oneline
 echo ""
 say h_pulling
 git fetch origin
+git fetch origin 'refs/tags/v*:refs/tags/v*'
+ORIGIN_TAGS=$(git ls-remote --tags --refs origin 'v*')
+
+origin_has_tag() {
+    [[ "$ORIGIN_TAGS"$'\n' == *$'\t'"refs/tags/$1"$'\n'* ]]
+}
+
+if (( $# == 1 )); then
+    TARGET=$1
+    if ! origin_has_tag "$TARGET" || ! git rev-parse -q --verify "refs/tags/$TARGET^{commit}" >/dev/null; then
+        say_err err_no_tag "$TARGET"
+        exit 1
+    fi
+else
+    TAGS=$(git tag --list 'v*' --sort=-v:refname)
+    TARGET=""
+    while IFS= read -r tag; do
+        if [[ "$tag" =~ $RELEASE_PATTERN ]] && origin_has_tag "$tag"; then
+            TARGET=$tag
+            break
+        fi
+    done <<< "$TAGS"
+    if [[ -z "$TARGET" ]]; then
+        say_err err_no_release
+        exit 1
+    fi
+fi
+
 LOCAL=$(git rev-parse HEAD)
-REMOTE=$(git rev-parse @{u})
+REMOTE=$(git rev-parse "refs/tags/$TARGET^{commit}")
+say target_release "$TARGET"
 
 if [ "$LOCAL" = "$REMOTE" ]; then
     say up_to_date
     read -rp "$(host_text update prompt_rebuild)" yn
     [[ "$yn" =~ ^[Yy]$ ]] || exit 0
 else
-    say new_commits
-    git log --oneline "$LOCAL..$REMOTE"
+    if (( $(git rev-list --count "$LOCAL..$REMOTE") > 0 )); then
+        say new_commits
+        git log --oneline "$LOCAL..$REMOTE"
+    fi
+    if (( $(git rev-list --count "$REMOTE..$LOCAL") > 0 )); then
+        say removed_commits
+        git log --oneline "$REMOTE..$LOCAL"
+    fi
     echo ""
-    git pull --ff-only
+    git checkout --no-overwrite-ignore --detach "refs/tags/$TARGET"
 fi
 
 # 2. Warn about in-flight tasks

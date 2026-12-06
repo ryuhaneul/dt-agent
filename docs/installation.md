@@ -174,10 +174,20 @@ docker compose down
 ```
 
 `docker compose down` stops the stack. The mounted `DUCTOR_HOME` directory
-is retained. For a source update, inspect the upstream changes, then rebuild
-and restart the stack. `scripts/update.sh` and `scripts/rebuild.sh` are
-available for their documented maintenance flows; review their effects
-before using them with active work. Rebuild/update recreate services and can interrupt running work. Keep a reviewed ref and home backup for rollback.
+is retained. For a source update, inspect the upstream changes, then run
+`./scripts/update.sh` or specify a release, for example `./scripts/update.sh v1.5.16`.
+The optional argument must be a vX.Y.Z release tag; other arguments exit 2.
+By default the script selects the highest vX.Y.Z tag fetched from origin.
+After switching, the checkout is pinned to the release tag (detached HEAD), not
+a branch; a checkout already at the release commit is left unchanged.
+For non-release code, check out the branch or commit manually and use
+`scripts/rebuild.sh`. Before using the old update script after downgrading to
+a release that predates this behavior, run `git checkout main`. The script
+that starts the update runs to completion; later steps may fail if the older
+release lacks required files (e.g. the web chat gateway step). Only tags currently present on
+origin count as releases; local-only tags are not used. If a tag on origin whose name starts with `v` now points to a different commit than the local tag of the same name, the update stops at the fetch; delete the local tag (`git tag -d <tag>`) and retry. If the target release would overwrite local files (including untracked or Git-ignored files), the update stops without changing the checkout; move or remove those files before retrying. Review the maintenance flows before using them
+with active work. Rebuild/update recreate services and can interrupt running
+work. Keep a reviewed ref and home backup for rollback.
 
 After a successful container swap, `scripts/update.sh` runs
 `python3 scripts/webchat.py up` when the repository's `.env` lists `webchat` in
