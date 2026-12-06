@@ -665,7 +665,9 @@ async def test_close_kills_running_native_probe_group(rig, tmp_path, monkeypatch
     pid_files = [Path(str(pid_file) + suffix) for suffix in ("True", "False")]
     # A pid file exists before its content is written.
     await until(lambda: all(path.exists() and path.read_text() for path in pid_files))
-    process = manager._probe_process
+    # The probe writes its pid files itself; the manager records the process only after
+    # the spawn has returned to the event loop.
+    process = await until(lambda: manager._probe_process)
     pids = [int(path.read_text()) for path in pid_files]
     await asyncio.wait_for(manager.close(), 0.5)
     assert process.returncode is not None
