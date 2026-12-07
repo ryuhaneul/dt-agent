@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from ductor_bot.cli.codex_cache import CodexModelCache
+from ductor_bot.cli.codex_discovery import CodexModelInfo
 from ductor_bot.cli.process_registry import ProcessRegistry
 from ductor_bot.tasks.hub import TaskHub
 from ductor_bot.tasks.models import TaskEntry, TaskResult, TaskSubmit
@@ -877,6 +879,197 @@ class TestThinkingPersisted:
         entry = registry.get(task_id)
         assert entry is not None
         assert entry.thinking == "high"
+
+    async def test_thinking_reaches_the_cli_request(
+        self, registry: TaskRegistry, tmp_path: Path
+    ) -> None:
+        cli = _make_cli_service()
+        hub = TaskHub(
+            registry,
+            MagicMock(workspace=tmp_path),
+            cli_service=cli,
+            config=_make_config(),
+        )
+        hub.set_result_handler("main", AsyncMock())
+
+        submit = _submit()
+        submit.thinking_override = "high"
+        hub.submit(submit)
+        await asyncio.sleep(0.1)
+
+        request = cli.execute.call_args[0][0]
+        assert request.effort_override == "high"
+
+        await hub.shutdown()
+
+    async def test_no_thinking_leaves_effort_unset(
+        self, registry: TaskRegistry, tmp_path: Path
+    ) -> None:
+        cli = _make_cli_service()
+        hub = TaskHub(
+            registry,
+            MagicMock(workspace=tmp_path),
+            cli_service=cli,
+            config=_make_config(),
+        )
+        hub.set_result_handler("main", AsyncMock())
+
+        hub.submit(_submit())
+        await asyncio.sleep(0.1)
+
+        request = cli.execute.call_args[0][0]
+        assert request.effort_override is None
+
+        await hub.shutdown()
+
+    async def test_resume_passes_the_stored_thinking(
+        self, registry: TaskRegistry, tmp_path: Path
+    ) -> None:
+        entry = registry.create(_submit(), "codex", "gpt-4.1", thinking="high")
+        registry.update_status(entry.task_id, "done", session_id="codex-sess")
+        cli = _make_cli_service()
+        hub = TaskHub(
+            registry,
+            MagicMock(workspace=tmp_path),
+            cli_service=cli,
+            config=_make_config(),
+        )
+        hub.set_result_handler("main", AsyncMock())
+
+        hub.resume(entry.task_id, "follow up")
+        await asyncio.sleep(0.1)
+
+        request = cli.execute.call_args[0][0]
+        assert request.effort_override == "high"
+        assert request.resume_session == "codex-sess"
+
+        await hub.shutdown()
+
+    async def test_resume_after_reload_passes_the_stored_thinking(
+        self, registry: TaskRegistry, tmp_path: Path
+    ) -> None:
+        entry = registry.create(_submit(), "codex", "gpt-4.1", thinking="high")
+        registry.update_status(entry.task_id, "done", session_id="codex-sess")
+        registry = TaskRegistry(registry._path, registry._tasks_dir)
+        cli = _make_cli_service()
+        hub = TaskHub(
+            registry,
+            MagicMock(workspace=tmp_path),
+            cli_service=cli,
+            config=_make_config(),
+        )
+        hub.set_result_handler("main", AsyncMock())
+
+        hub.resume(entry.task_id, "follow up")
+        await asyncio.sleep(0.1)
+
+        request = cli.execute.call_args[0][0]
+        assert request.effort_override == "high"
+
+        await hub.shutdown()
+
+    async def test_deferred_resume_passes_the_stored_thinking(
+        self, registry: TaskRegistry, tmp_path: Path
+    ) -> None:
+        cli = _make_cli_service()
+        hub = TaskHub(
+            registry,
+            MagicMock(workspace=tmp_path),
+            cli_service=cli,
+            config=_make_config(),
+        )
+        deferred: list[bool] = []
+
+        async def deliver(result: TaskResult) -> None:
+            if not deferred:
+                hub.resume(result.task_id, "follow up")
+                deferred.append(result.task_id in hub._pending_resumes)
+
+        hub.set_result_handler("main", deliver)
+
+        submit = _submit()
+        submit.thinking_override = "high"
+        hub.submit(submit)
+        await asyncio.sleep(0.2)
+
+        assert deferred == [True]
+        assert cli.execute.call_count == 2
+        request = cli.execute.call_args_list[1][0][0]
+        assert request.effort_override == "high"
+        assert request.resume_session == "sess-1"
+
+        await hub.shutdown()
+
+
+class TestThinkingValidation:
+    async def test_submit_rejects_unsupported_thinking(
+        self, registry: TaskRegistry, tmp_path: Path
+    ) -> None:
+        cli = _make_cli_service()
+        hub = TaskHub(
+            registry, MagicMock(workspace=tmp_path), cli_service=cli, config=_make_config()
+        )
+        try:
+            submit = _submit()
+            submit.thinking_override = "bogus"
+            with pytest.raises(
+                ValueError, match="Invalid reasoning effort 'bogus' for Claude model opus"
+            ):
+                hub.submit(submit)
+            assert registry.list_all() == []
+            cli.execute.assert_not_called()
+            assert hub._in_flight == {}
+        finally:
+            await hub.shutdown()
+
+    async def test_submit_checks_codex_levels_from_the_agent_cache(
+        self, registry: TaskRegistry, tmp_path: Path
+    ) -> None:
+        cli = _make_cli_service()
+        cli.resolve_provider.return_value = ("codex", "gpt-4o")
+        cache = CodexModelCache(
+            last_updated="2026-02-10T12:00:00",
+            models=[
+                CodexModelInfo(
+                    id="gpt-4o",
+                    display_name="GPT-4o",
+                    description="GPT-4o model",
+                    supported_efforts=("low", "medium", "high"),
+                    default_effort="medium",
+                    is_default=True,
+                )
+            ],
+        )
+        hub = TaskHub(registry, MagicMock(workspace=tmp_path), config=_make_config())
+        try:
+            hub.set_cli_service("main", cli, codex_cache=lambda: cache)
+            submit = _submit()
+            submit.thinking_override = "xhigh"
+            with pytest.raises(
+                ValueError, match=r"for Codex model gpt-4o\. Supported: low, medium, high"
+            ):
+                hub.submit(submit)
+            submit.thinking_override = "high"
+            task_id = hub.submit(submit)
+            assert task_id
+            await asyncio.sleep(0.1)
+            assert cli.execute.call_args[0][0].effort_override == "high"
+        finally:
+            await hub.shutdown()
+
+    async def test_resume_does_not_check_the_stored_thinking(
+        self, registry: TaskRegistry, tmp_path: Path
+    ) -> None:
+        entry = registry.create(_submit(), "claude", "opus", thinking="bogus")
+        registry.update_status(entry.task_id, "done", session_id="sess-0")
+        cli = _make_cli_service()
+        hub = TaskHub(
+            registry, MagicMock(workspace=tmp_path), cli_service=cli, config=_make_config()
+        )
+        hub.resume(entry.task_id, "follow up")
+        await asyncio.sleep(0.1)
+        assert cli.execute.call_args[0][0].effort_override == "bogus"
+        await hub.shutdown()
 
 
 class TestNumTurns:

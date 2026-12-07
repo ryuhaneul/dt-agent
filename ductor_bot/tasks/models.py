@@ -51,7 +51,6 @@ class TaskSubmit:
     provider_override: str = ""
     model_override: str = ""
     thinking_override: str = ""
-    reasoning_effort_override: str = ""
     priority: str = _DEFAULT_PRIORITY
     origin_transport: str = ""
     origin_session_kind: str = ""
@@ -91,7 +90,6 @@ class TaskEntry:
     last_question: str = ""
     original_prompt: str = ""
     thinking: str = ""
-    reasoning_effort: str = ""
     tasks_dir: str = ""  # Agent's tasks directory (for per-agent folder resolution)
     thread_id: int | None = None  # Forum topic ID (for routing results back to topic)
     priority: str = _DEFAULT_PRIORITY  # #79: interactive | background | batch
@@ -141,7 +139,6 @@ class TaskEntry:
             "instruction_received_at": self.instruction_received_at,
             "instruction_waited_seconds": self.instruction_waited_seconds,
             "thinking": self.thinking,
-            "reasoning_effort": self.reasoning_effort,
             "tasks_dir": self.tasks_dir,
             "priority": self.priority,
             "autocompact": self.autocompact,
@@ -203,7 +200,6 @@ class TaskEntry:
             # files written before the original_prompt field was persisted.
             original_prompt=d.get("original_prompt", ""),
             thinking=d.get("thinking", ""),
-            reasoning_effort=d.get("reasoning_effort", ""),
             tasks_dir=d.get("tasks_dir", ""),
             thread_id=d.get("thread_id"),
             notify_pending=d.get("notify_pending") is True,

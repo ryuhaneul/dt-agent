@@ -12,8 +12,10 @@ from typing import TYPE_CHECKING
 
 from ductor_bot.cli.autocompact import validate_autocompact
 from ductor_bot.cli.claude_features import snapshot_refresh_active
+from ductor_bot.cli.param_resolver import check_task_reasoning_effort
 from ductor_bot.cli.types import AgentRequest
 from ductor_bot.config import AutocompactValue
+from ductor_bot.errors import DuctorError
 from ductor_bot.infra.input_context import current_input_context, received_at
 from ductor_bot.infra.shutdown_budget import CANCEL_FLOOR_SECONDS, ShutdownBudget, wait_capped
 from ductor_bot.tasks.models import (
@@ -29,6 +31,7 @@ from ductor_bot.workspace.loader import build_appended_files_block, read_mainmem
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from ductor_bot.cli.codex_cache import CodexModelCache
     from ductor_bot.cli.process_registry import ProcessRegistry
     from ductor_bot.cli.service import CLIService
     from ductor_bot.config import TasksConfig
@@ -117,6 +120,7 @@ class TaskHub:
         self._paths = paths
         self._cli_service = cli_service
         self._cli_services: dict[str, CLIService] = {}
+        self._agent_codex_caches: dict[str, Callable[[], CodexModelCache | None]] = {}
         self._agent_tasks_dirs: dict[str, Path] = {}
         self._agent_paths: dict[str, DuctorPaths] = {}
         self._append_system_prompt_files = append_system_prompt_files or []
@@ -126,7 +130,7 @@ class TaskHub:
         self._user_timezone = user_timezone
         self._agent_timezones: dict[str, TimezoneSource] = {}
         self._in_flight: dict[str, TaskInFlight] = {}
-        self._pending_resumes: dict[str, tuple[TaskEntry, str, str, str]] = {}
+        self._pending_resumes: dict[str, tuple[TaskEntry, str, str]] = {}
         self._result_handlers: dict[str, TaskResultCallback] = {}
         self._question_handlers: dict[str, QuestionHandler] = {}
         self._question_answerers: dict[str, TaskQuestionAnswerer] = {}
@@ -244,11 +248,20 @@ class TaskHub:
         self._question_answerers[agent_name] = answerer
 
     def set_cli_service(
-        self, agent_name: str, cli: CLIService, *, user_timezone: TimezoneSource = "UTC"
+        self,
+        agent_name: str,
+        cli: CLIService,
+        *,
+        user_timezone: TimezoneSource = "UTC",
+        codex_cache: Callable[[], CodexModelCache | None] | None = None,
     ) -> None:
-        """Register a per-agent CLI service and its configured receipt timezone."""
+        """Register a per-agent CLI service, its receipt timezone and Codex cache source."""
         self._cli_services[agent_name] = cli
         self._agent_timezones[agent_name] = user_timezone
+        if codex_cache is None:
+            self._agent_codex_caches.pop(agent_name, None)
+        else:
+            self._agent_codex_caches[agent_name] = codex_cache
 
     def set_agent_process_registry(
         self, agent_name: str, process_registry: ProcessRegistry
@@ -319,6 +332,24 @@ class TaskHub:
             msg = "CLIService not available"
             raise ValueError(msg)
 
+    def _check_thinking(self, agent_name: str, provider: str, model: str, thinking: str) -> None:
+        """Reject an effort the task's CLI would not accept, judged by the model resolved now."""
+        cli = self._cli_services.get(agent_name) or self._cli_service
+        if cli is None:
+            return
+        eff_provider, eff_model = cli.resolve_provider(
+            AgentRequest(
+                prompt="", provider_override=provider or None, model_override=model or None
+            )
+        )
+        cache_source = self._agent_codex_caches.get(agent_name)
+        try:
+            check_task_reasoning_effort(
+                eff_provider, eff_model, thinking, cache_source() if cache_source else None
+            )
+        except DuctorError as exc:
+            raise ValueError(str(exc)) from exc
+
     def submit(self, submit: TaskSubmit) -> str:
         """Create a task, spawn CLI subprocess. Returns task_id."""
         timestamp = time.time()
@@ -351,7 +382,8 @@ class TaskHub:
         provider = submit.provider_override or ""
         model = submit.model_override or ""
         thinking = submit.thinking_override or ""
-        reasoning_effort = submit.reasoning_effort_override or ""
+        if thinking:
+            self._check_thinking(submit.parent_agent, provider, model, thinking)
 
         # Resolve per-agent tasks_dir for folder isolation
         agent_tasks_dir = self._agent_tasks_dirs.get(submit.parent_agent)
@@ -360,7 +392,6 @@ class TaskHub:
             provider,
             model,
             thinking=thinking,
-            reasoning_effort=reasoning_effort,
             tasks_dir=agent_tasks_dir,
             priority=priority,
         )
@@ -371,7 +402,7 @@ class TaskHub:
         taskmemory = self._registry.taskmemory_path(entry.task_id)
         full_prompt = submit.prompt + TASK_PROMPT_SUFFIX.format(taskmemory_path=taskmemory)
 
-        self._spawn(entry, full_prompt, thinking)
+        self._spawn(entry, full_prompt)
 
         logger.info(
             "Task submitted id=%s name='%s' parent=%s provider=%s",
@@ -462,10 +493,10 @@ class TaskHub:
         taskmemory = self._registry.taskmemory_path(entry.task_id)
         full_prompt = follow_up + _RESUME_REMINDER.format(taskmemory_path=taskmemory)
         if deferred:
-            self._pending_resumes[task_id] = (entry, full_prompt, entry.thinking, entry.session_id)
+            self._pending_resumes[task_id] = (entry, full_prompt, entry.session_id)
             logger.info("Task resume queued id=%s until the previous run ends", task_id)
             return task_id
-        self._spawn(entry, full_prompt, entry.thinking, resume_session=entry.session_id)
+        self._spawn(entry, full_prompt, resume_session=entry.session_id)
 
         logger.info(
             "Task resumed id=%s name='%s' provider=%s",
@@ -479,7 +510,6 @@ class TaskHub:
         self,
         entry: TaskEntry,
         prompt: str,
-        thinking: str,
         *,
         resume_session: str | None = None,
     ) -> None:
@@ -488,9 +518,7 @@ class TaskHub:
         self._run_sequences[entry.task_id] = run_seq
         inflight = TaskInFlight(entry=entry, run_seq=run_seq)
         atask = asyncio.create_task(
-            self._run(
-                entry, prompt, thinking, resume_session=resume_session, queued_at=time.monotonic()
-            ),
+            self._run(entry, prompt, resume_session=resume_session, queued_at=time.monotonic()),
             name=f"task:{entry.task_id}",
         )
         inflight.asyncio_task = atask
@@ -501,12 +529,11 @@ class TaskHub:
             self._in_flight.pop(entry.task_id)
             pending = self._pending_resumes.pop(entry.task_id, None)
             if pending is not None:
-                resumed_entry, resumed_prompt, resumed_thinking, resumed_session = pending
+                resumed_entry, resumed_prompt, resumed_session = pending
                 if not self._interrupted_by_shutdown(resumed_entry, resumed_entry.elapsed_seconds):
                     self._spawn(
                         resumed_entry,
                         resumed_prompt,
-                        resumed_thinking,
                         resume_session=resumed_session,
                     )
 
@@ -866,7 +893,7 @@ class TaskHub:
             append_system_prompt=files_block,
             model_override=entry.model or None,
             provider_override=entry.provider or None,
-            effort_override=entry.reasoning_effort or None,
+            effort_override=entry.thinking or None,
             autocompact=entry.autocompact,
             chat_id=entry.chat_id,
             topic_id=entry.thread_id,
@@ -917,7 +944,6 @@ class TaskHub:
         self,
         entry: TaskEntry,
         prompt: str,
-        thinking: str,
         *,
         resume_session: str | None = None,
         queued_at: float | None = None,

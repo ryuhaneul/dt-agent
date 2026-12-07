@@ -115,12 +115,13 @@ finished tasks, and `tsc:r` cancels.
 - appends mandatory task rules suffix
 - normalizes `priority` to `interactive|background|batch`
 - enforces `max_parallel` only for non-`interactive` tasks
+- rejects a `thinking` level the task's CLI does not support, before the entry is created: Claude and Grok use their fixed lists, Codex uses the levels of the model when the model cache knows it, and any other provider is checked as Claude (it runs as Claude). Gemini tasks and Codex tasks whose model the cache does not know are not checked. The check uses the provider and model resolved at submission; if that resolution changes before the run starts, the value is passed unchecked. A resume does not re-check the stored level
 - spawns async execution
 
 `_run(...)`:
 
 - builds `AgentRequest` with `process_label=task:<task_id>`
-- applies provider/model overrides when supplied
+- applies provider/model overrides and the stored reasoning effort (`thinking`) when supplied
 - persists resolved provider/model on first run
 - updates status:
   - `done`
@@ -268,6 +269,7 @@ Behavior details:
 - ownership checks for `/tasks/resume`, `/tasks/cancel`, `/tasks/delete` when `from` is provided
 - `/tasks/delete` only deletes finished tasks (`done|failed|cancelled`)
 - `/tasks/create` accepts `priority`; unknown values coerce to `background`
+- `/tasks/create` returns `400` when `thinking` is neither a string nor `null`, trims and lowercases a string value, and returns `success: false` with the supported levels when the level is rejected
 - `/tasks/ask_parent` keeps the JSON `success` / `answer` contract: `answer` is
   `Answer from parent:\n<reply>` or the existing `Question forwarded...` message.
   It checks whether the request transport is still connected; an already closed

@@ -13,7 +13,9 @@ Options:
     --name NAME        Human-readable task name (e.g. "Flight Search Paris")
     --provider PROV    Override provider (claude, codex, gemini, grok)
     --model MODEL      Override model (opus, sonnet, flash, etc.)
-    --thinking LEVEL   Reasoning effort for codex (low, medium, high)
+    --thinking LEVEL   Reasoning effort for the task run (e.g. low, medium, high; Gemini ignores it)
+                       An unsupported level is rejected at creation; a Codex level is
+                       checked only when the model cache knows the task's model.
     --autocompact VALUE  inherit, default, off, or 100000-1000000 tokens (topic value at creation)
     --priority LEVEL   Scheduling priority (interactive|background|batch)
                        interactive bypasses the concurrency cap so user

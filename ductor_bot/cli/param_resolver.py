@@ -150,6 +150,39 @@ def _resolve_reasoning_effort(
     return ""
 
 
+def check_task_reasoning_effort(
+    provider: str,
+    model: str,
+    effort: str,
+    codex_cache: CodexModelCache | None,
+) -> None:
+    """Raise DuctorError if a background task's effort is not a level its CLI accepts.
+
+    Follows ``create_cli``: Gemini does not use the effort, Codex is checked
+    against the levels of the model when the cache knows it (an unknown or
+    unset model is not checked), Grok and Claude use their static lists, and
+    any other provider runs as Claude.
+    """
+    if not effort or effort == "default" or provider == "gemini":
+        return
+    if provider == "codex":
+        model_info = codex_cache.get_model(model) if codex_cache is not None else None
+        if model_info is None:
+            return
+        label, supported = "Codex", tuple(model_info.supported_efforts)
+    elif provider == "grok":
+        label, supported = "Grok", GROK_SUPPORTED_EFFORTS
+    else:
+        label, supported = "Claude", CLAUDE_SUPPORTED_EFFORTS
+    if effort in supported:
+        return
+    msg = (
+        f"Invalid reasoning effort '{effort}' for {label} model {model or '(default)'}. "
+        f"Supported: {', '.join(supported) or 'none'}"
+    )
+    raise DuctorError(msg)
+
+
 def resolve_cli_config(
     base_config: AgentConfig,
     codex_cache: CodexModelCache | None,

@@ -101,7 +101,6 @@ class TaskRegistry:
         model: str,
         *,
         thinking: str = "",
-        reasoning_effort: str = "",
         tasks_dir: Path | None = None,
         priority: str = "",
     ) -> TaskEntry:
@@ -124,7 +123,6 @@ class TaskRegistry:
             original_prompt=submit.prompt,
             thinking=thinking,
             autocompact=submit.autocompact,
-            reasoning_effort=reasoning_effort,
             tasks_dir=str(resolved_dir),
             thread_id=submit.thread_id,
             origin_transport=submit.origin_transport,

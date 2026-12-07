@@ -439,6 +439,9 @@ class InternalAgentAPI:
             )
         except ValueError:
             return web.json_response({"success": False, "error": "Invalid autocompact"}, status=400)
+        thinking = data.get("thinking")
+        if thinking is not None and not isinstance(thinking, str):
+            return web.json_response({"success": False, "error": "Invalid thinking"}, status=400)
         submit = TaskSubmit(
             chat_id=data.get("chat_id", 0),
             prompt=prompt,
@@ -451,7 +454,7 @@ class InternalAgentAPI:
             name=data.get("name", ""),
             provider_override=data.get("provider") or "",
             model_override=data.get("model") or "",
-            thinking_override=data.get("thinking") or "",
+            thinking_override=(thinking or "").strip().lower(),
             priority=normalise_priority(data.get("priority")),
             autocompact=autocompact,
         )

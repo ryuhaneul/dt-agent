@@ -10,6 +10,7 @@ from ductor_bot.cli.codex_cache import CodexModelCache
 from ductor_bot.cli.codex_discovery import CodexModelInfo
 from ductor_bot.cli.param_resolver import (
     TaskOverrides,
+    check_task_reasoning_effort,
     resolve_cli_config,
 )
 from ductor_bot.config import (
@@ -322,3 +323,74 @@ def test_resolve_missing_bucket_falls_back_to_empty(
 
     assert result.provider == "claude"
     assert result.cli_parameters == []
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "effort"),
+    [
+        ("claude", "sonnet", "max"),
+        ("claude", "", "high"),
+        ("claude", "sonnet", "default"),
+        ("claude", "sonnet", ""),
+        ("grok", "grok-4.5", "none"),
+        ("gemini", "gemini-x", "bogus"),
+        ("codex", "gpt-4o", "high"),
+        ("codex", "gpt-4o", "default"),
+        ("codex", "unknown-model", "bogus"),
+        ("codex", "", "max"),
+        ("other", "m", "xhigh"),
+    ],
+)
+def test_task_effort_check_accepts(provider, model, effort, codex_cache):
+    assert check_task_reasoning_effort(provider, model, effort, codex_cache) is None
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "effort", "message"),
+    [
+        (
+            "claude",
+            "sonnet",
+            "bogus",
+            "Invalid reasoning effort 'bogus' for Claude model sonnet. Supported: low, medium, high, xhigh, max",
+        ),
+        (
+            "claude",
+            "",
+            "bogus",
+            "Invalid reasoning effort 'bogus' for Claude model (default). Supported: low, medium, high, xhigh, max",
+        ),
+        (
+            "grok",
+            "grok-4.5",
+            "bogus",
+            "Invalid reasoning effort 'bogus' for Grok model grok-4.5. Supported: none, minimal, low, medium, high, xhigh, max",
+        ),
+        (
+            "other",
+            "m",
+            "bogus",
+            "Invalid reasoning effort 'bogus' for Claude model m. Supported: low, medium, high, xhigh, max",
+        ),
+        (
+            "codex",
+            "gpt-4o",
+            "xhigh",
+            "Invalid reasoning effort 'xhigh' for Codex model gpt-4o. Supported: low, medium, high",
+        ),
+    ],
+)
+def test_task_effort_check_rejects(provider, model, effort, message, codex_cache):
+    with pytest.raises(DuctorError) as excinfo:
+        check_task_reasoning_effort(provider, model, effort, codex_cache)
+    assert str(excinfo.value) == message
+
+
+def test_task_effort_check_codex_edge_cases(codex_cache):
+    assert check_task_reasoning_effort("codex", "gpt-4o", "bogus", None) is None
+    with pytest.raises(DuctorError) as excinfo:
+        check_task_reasoning_effort("codex", "gpt-4o-mini", "high", codex_cache)
+    assert (
+        str(excinfo.value)
+        == "Invalid reasoning effort 'high' for Codex model gpt-4o-mini. Supported: none"
+    )

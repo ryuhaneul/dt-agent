@@ -764,7 +764,12 @@ class AgentSupervisor:
         orch.set_task_hub(hub)
 
         # Register this agent's CLI service and workspace paths for task execution
-        hub.set_cli_service(name, orch.cli_service, user_timezone=lambda: orch.config.user_timezone)
+        hub.set_cli_service(
+            name,
+            orch.cli_service,
+            user_timezone=lambda: orch.config.user_timezone,
+            codex_cache=lambda: orch.codex_cache,
+        )
         hub.set_agent_paths(name, stack.paths)
         hub.set_agent_snapshot_mode(name, stack.config.claude_system_prompt_snapshot)
         # #92: register this agent's ProcessRegistry so TaskHub.cancel routes

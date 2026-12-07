@@ -84,6 +84,7 @@ if TYPE_CHECKING:
     from ductor_bot.bus.envelope import Envelope
     from ductor_bot.bus.lock_pool import LockPool
     from ductor_bot.chat_log.recorder import HistoryRecorder
+    from ductor_bot.cli.codex_cache import CodexModelCache
     from ductor_bot.config import ModelRegistry
     from ductor_bot.infra.shutdown_budget import ShutdownBudget
     from ductor_bot.multiagent.session_gate import Reservation, SessionGateRegistry
@@ -307,6 +308,12 @@ class Orchestrator:
     def cli_service(self) -> CLIService:
         """Public access to the CLI service."""
         return self._cli_service
+
+    @property
+    def codex_cache(self) -> CodexModelCache | None:
+        """Live Codex model cache, or None when the Codex cache observer is not running."""
+        observer = self._observers.codex_cache_obs
+        return observer.get_cache() if observer else None
 
     @property
     def process_registry(self) -> ProcessRegistry:

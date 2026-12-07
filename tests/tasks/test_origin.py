@@ -59,6 +59,8 @@ def test_provenance_round_trip_and_legacy_reader(hub):
     old_reader = runpy.run_path(str(Path(__file__).parent / "legacy_task_entry_fixture.py"))
     payload = json.loads(hub.registry._path.read_text())["tasks"][0]
     legacy = old_reader["TaskEntry"].from_dict(payload)
+    assert "reasoning_effort" not in payload
+    assert legacy.reasoning_effort == ""
     assert legacy.task_id == entry.task_id
     assert legacy.original_prompt == entry.original_prompt
     assert not hasattr(legacy, "origin_transport")

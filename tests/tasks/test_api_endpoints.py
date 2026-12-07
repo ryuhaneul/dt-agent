@@ -203,3 +203,29 @@ async def test_create_task_defaults_to_global_inheritance(api_client, body):
     response = await api_client.post("/tasks/create", json={"from": "main", "prompt": "hello", **body})
     assert response.status == 200
     assert hub.submit.call_args.args[0].autocompact is None
+
+
+async def test_create_rejects_non_string_thinking(api_client):
+    hub = api_client.app["_test_hub"]
+    for value in [5, True, ["high"], {"level": "high"}, 0, False, []]:
+        response = await api_client.post(
+            "/tasks/create", json={"from": "main", "prompt": "hello", "thinking": value}
+        )
+        assert response.status == 400
+        assert (await response.json())["error"] == "Invalid thinking"
+    hub.submit.assert_not_called()
+
+
+async def test_create_normalises_thinking(api_client):
+    hub = api_client.app["_test_hub"]
+    response = await api_client.post(
+        "/tasks/create", json={"from": "main", "prompt": "hello", "thinking": "  High "}
+    )
+    assert response.status == 200
+    assert hub.submit.call_args.args[0].thinking_override == "high"
+    for body in [{"thinking": None}, {"thinking": ""}, {}]:
+        response = await api_client.post(
+            "/tasks/create", json={"from": "main", "prompt": "hello", **body}
+        )
+        assert response.status == 200
+        assert hub.submit.call_args.args[0].thinking_override == ""

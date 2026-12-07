@@ -25,7 +25,7 @@ Options:
 - `--name NAME` — human-readable task name (recommended)
 - `--provider PROV` — override provider (claude, codex, gemini, grok)
 - `--model MODEL` — override model (opus, sonnet, flash, etc.)
-- `--thinking LEVEL` — codex reasoning effort (low, medium, high)
+- `--thinking LEVEL` — reasoning effort for the task run (e.g. low, medium, high; Gemini ignores it). An unsupported level is rejected when the task is created; a Codex level is checked only when the model cache knows the task's model
 
 **Important**: Include ALL context in the prompt. The task agent does NOT see
 the conversation — give it everything it needs.

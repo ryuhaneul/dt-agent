@@ -41,7 +41,7 @@ class TestTaskEntry:
         assert entry.status == "running"
         assert entry.question_count == 0
 
-    def test_reasoning_effort_roundtrip(self) -> None:
+    def test_thinking_roundtrip(self) -> None:
         entry = TaskEntry(
             task_id="e1",
             chat_id=1,
@@ -51,14 +51,18 @@ class TestTaskEntry:
             provider="claude",
             model="opus",
             status="running",
-            reasoning_effort="high",
+            thinking="high",
         )
         restored = TaskEntry.from_dict(entry.to_dict())
-        assert restored.reasoning_effort == "high"
+        assert restored.thinking == "high"
+        assert "reasoning_effort" not in entry.to_dict()
 
-    def test_reasoning_effort_default_empty(self) -> None:
-        entry = TaskEntry.from_dict({"task_id": "x", "chat_id": 1})
-        assert entry.reasoning_effort == ""
+    def test_stored_reasoning_effort_key_is_ignored(self) -> None:
+        entry = TaskEntry.from_dict(
+            {"task_id": "x", "chat_id": 1, "thinking": "high", "reasoning_effort": "low"}
+        )
+        assert entry.thinking == "high"
+        assert not hasattr(entry, "reasoning_effort")
 
     def test_to_dict_includes_original_prompt(self) -> None:
         """original_prompt MUST be persisted so it survives bot restarts.
