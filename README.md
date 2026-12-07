@@ -99,11 +99,12 @@ Clone the repository as your deployment user and run subsequent Compose commands
 ```bash
 git clone https://github.com/ryuhaneul/dt-agent.git ductor
 cd ductor
+git checkout "$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)"
 git rev-parse HEAD
 ./scripts/onboard.sh
 ```
 
-`git rev-parse HEAD` is a read-only query that records the exact installed version; it changes nothing. Keep the SHA for issue reports and as a rollback reference after an update.
+The `git checkout` line switches the clone to the highest vX.Y.Z release tag (detached HEAD), the same release `scripts/update.sh` selects by default. Without it the checkout stays on the head of `main`, which can be ahead of the latest release. `git rev-parse HEAD` is a read-only query that records the exact installed version; it changes nothing. Keep the SHA for issue reports and as a rollback reference after an update.
 
 Interactive onboarding runs only when stdin **and** stdout are TTYs. It asks for the host home (default `~/.ductor`), Telegram token (hidden input), allowed user IDs, timezone (default **detected host system timezone, UTC on failure**), bot UI language (server locale default, unsupported locale falls back to `en`), extra transports, API/webhook and bind address. Groups are supplied with `--allowed-groups`; they are not an interactive question. Secret input is trimmed at both ends. Telegram tokens must have an ASCII numeric prefix, a colon and a nonempty letters/digits/underscore/hyphen suffix; internal whitespace and other characters are rejected before files are written, without echoing the token. On first installation, blank token/user inputs are invalid and non-TTY execution requires real inputs. On reruns, saved values are the question defaults; Enter keeps them, including the hidden token. Noninteractive reruns reuse saved credentials and user IDs when no replacement is supplied.
 

@@ -99,11 +99,12 @@ Telegram 봇 토큰과 자신의 숫자 Telegram 사용자 ID를 준비하십시
 ```bash
 git clone https://github.com/ryuhaneul/dt-agent.git ductor
 cd ductor
+git checkout "$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)"
 git rev-parse HEAD
 ./scripts/onboard.sh
 ```
 
-`git rev-parse HEAD`는 설치한 정확한 버전을 기록하는 조회 명령이며 아무것도 바꾸지 않습니다. 문제 보고와 업데이트 후 되돌릴 버전의 기준으로 SHA를 보관하십시오.
+`git checkout` 줄은 클론을 가장 높은 vX.Y.Z 릴리스 태그로 옮깁니다(detached HEAD). `scripts/update.sh`가 기본으로 고르는 릴리스와 같습니다. 이 줄을 빼면 체크아웃이 `main`의 끝에 머무르며, `main`은 최신 릴리스보다 앞서 있을 수 있습니다. `git rev-parse HEAD`는 설치한 정확한 버전을 기록하는 조회 명령이며 아무것도 바꾸지 않습니다. 문제 보고와 업데이트 후 되돌릴 버전의 기준으로 SHA를 보관하십시오.
 
 대화형 초기 설정은 stdin과 stdout이 **모두** TTY일 때만 실행합니다. 호스트 home(기본 `~/.ductor`), Telegram 토큰(숨김 입력), 허용 사용자 ID, 시간대(기본 **감지한 호스트 시스템 시간대, 실패 시 UTC**), 봇 UI 언어(서버 로케일 기본, 지원 밖이면 `en`), 추가 전송 방식, API·webhook, bind 주소를 묻습니다. 그룹 ID는 대화형 질문이 아니므로 `--allowed-groups`로 전달합니다. 비밀 입력의 앞뒤 공백은 제거합니다. Telegram 토큰은 ASCII 숫자 접두부·콜론·비어 있지 않은 영숫자/밑줄/하이픈 뒷부분이어야 합니다. 내부 공백이나 다른 문자는 파일 작성 전에 거부하며 오류에 토큰을 표시하지 않습니다. 처음 설치할 때 토큰·사용자 ID를 빈 값으로 둘 수 없고 비TTY에서는 실제 필수 입력을 지정해야 합니다. 재실행 질문의 기본값은 저장된 값이며 Enter로 유지합니다. 숨김 토큰 입력도 빈 응답이면 기존 토큰을 유지합니다. 비대화형 재실행은 새 값을 지정하지 않으면 저장된 자격·사용자 ID를 사용합니다.
 

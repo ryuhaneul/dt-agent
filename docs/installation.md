@@ -9,12 +9,17 @@ Every onboarding option is listed in [Onboarding options](#onboarding-options) b
 
 ## Start a new installation
 
-1. Clone the repository:
+1. Clone the repository and switch to the latest release:
 
    ```bash
    git clone https://github.com/ryuhaneul/dt-agent.git ductor
    cd ductor
+   git checkout "$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)"
    ```
+
+   The last command checks out the highest vX.Y.Z release tag (detached HEAD), the same
+   release `scripts/update.sh` selects by default. A plain clone stays on the head of
+   `main`, which can be ahead of the latest release.
 
 2. Run onboarding. It asks for a Telegram bot token, allowed user IDs, and
    timezone and bot UI language, then writes the host home and Compose environment files. Secret input is trimmed; Telegram tokens must match ASCII digits:letters/digits/underscore/hyphen, with a nonempty suffix and no internal whitespace. Invalid tokens stop onboarding without displaying their value:
