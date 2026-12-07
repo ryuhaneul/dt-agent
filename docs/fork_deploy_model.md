@@ -48,7 +48,9 @@ For non-release code, check out the branch or commit manually and use
 `scripts/rebuild.sh`, which builds/swaps without pulling source or prompting for active
 work. Both refresh CLI packages through the image's build path; neither provides
 an automatic rollback, but an earlier release tag can be specified to downgrade. Home files persist, but running work can be interrupted
-and delivery/recovery has known limits.
+and delivery/recovery has known limits. After a successful swap, both scripts prune
+build cache unused for 24 hours (host-wide; cache shared with an existing image and images are kept), with
+cleanup failures reported but non-fatal.
 
 Use the [installation guide](installation.md) for a new deployment. The operating Compose project,
 containers and home are not used for development checks.

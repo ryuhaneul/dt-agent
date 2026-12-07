@@ -192,7 +192,16 @@ that starts the update runs to completion; later steps may fail if the older
 release lacks required files (e.g. the web chat gateway step). Only tags currently present on
 origin count as releases; local-only tags are not used. If a tag on origin whose name starts with `v` now points to a different commit than the local tag of the same name, the update stops at the fetch; delete the local tag (`git tag -d <tag>`) and retry. If the target release would overwrite local files (including untracked or Git-ignored files), the update stops without changing the checkout; move or remove those files before retrying. Review the maintenance flows before using them
 with active work. Rebuild/update recreate services and can interrupt running
-work. Keep a reviewed ref and home backup for rollback.
+work. Keep a reviewed ref and home backup for rollback. After a successful container swap, both scripts run
+`docker builder prune -f --filter until=24h` to remove build cache that no build used in the last 24 hours.
+The Docker build cache is shared by the host, so this can include cache from other projects; cache that Docker
+still shares with an existing image is kept, and images are not removed. With the classic image store (the
+`overlay2` storage driver: the default before Docker Engine 29.0, and kept by hosts upgraded from an earlier
+release), the image that a build replaces stays on the host as an untagged image and keeps its layers, so the
+cleanup does not free them.
+To free that space, remove the untagged image yourself, for example with `docker image prune`, which removes
+every untagged image that no container uses.
+Cleanup failures are reported but do not make the update or rebuild fail.
 
 After a successful container swap, `scripts/update.sh` runs
 `python3 scripts/webchat.py up` when the repository's `.env` lists `webchat` in

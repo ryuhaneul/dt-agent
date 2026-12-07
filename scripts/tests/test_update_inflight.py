@@ -142,7 +142,7 @@ class UpdateInflightTests(unittest.TestCase):
                 result, calls = self.run_update("y\n", profiles=profiles)
                 assert result.returncode == 0, result.stderr
                 assert calls.count(GATEWAY_CALL) == 1
-                assert calls[-3:] == ["docker compose up -d", GATEWAY_CALL, "docker compose ps"]
+                assert calls[-4:] == ["docker compose up -d", GATEWAY_CALL, "docker builder prune -f --filter until=24h", "docker compose ps"]
                 assert GATEWAY_HEADING in result.stdout
                 assert "gateway output" in result.stdout
 
@@ -154,7 +154,7 @@ class UpdateInflightTests(unittest.TestCase):
             with self.subTest(profiles=profiles):
                 result, calls = self.run_update("y\n", profiles=profiles)
                 assert result.returncode == 0, result.stderr
-                assert calls[-2:] == ["docker compose up -d", "docker compose ps"]
+                assert calls[-3:] == ["docker compose up -d", "docker builder prune -f --filter until=24h", "docker compose ps"]
                 assert GATEWAY_CALL not in calls
                 assert GATEWAY_HEADING not in result.stdout
 
@@ -172,7 +172,7 @@ class UpdateInflightTests(unittest.TestCase):
     def test_gateway_failure_still_shows_status_and_exits_one(self):
         result, calls = self.run_update("y\n", profiles="COMPOSE_PROFILES=webchat", gateway_exit=3)
         assert result.returncode == 1
-        assert calls[-3:] == ["docker compose up -d", GATEWAY_CALL, "docker compose ps"]
+        assert calls[-4:] == ["docker compose up -d", GATEWAY_CALL, "docker builder prune -f --filter until=24h", "docker compose ps"]
         assert GATEWAY_FAILED in result.stderr
         assert "=== Status ===" in result.stdout
 

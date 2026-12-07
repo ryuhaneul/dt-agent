@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Update ductor: switch to a release tag + rebuild + restart.
+# Removes build cache unused for 24 hours after a successful container swap.
 # Usage: ./scripts/update.sh [vX.Y.Z]
 # Without a tag, select the latest vX.Y.Z release tag.
 #
@@ -54,7 +55,9 @@ update_text_en() {
         h_swapping) printf '%s' $'=== Swapping container ===' ;;
         h_gateway) printf '%s' $'=== Updating web chat gateway ===' ;;
         gateway_failed) printf '%s' $'The web chat gateway was not updated. Run python3 scripts/webchat.py up to retry.' ;;
+        h_cache) printf '%s' $'=== Cleaning build cache ===' ;;
         h_status) printf '%s' $'=== Status ===' ;;
+        cache_failed) printf '%s' $'The build cache was not cleaned. The running containers are not affected.' ;;
     esac
 }
 
@@ -81,7 +84,9 @@ update_text_de() {
         h_swapping) printf '%s' $'=== Container wird ausgetauscht ===' ;;
         h_gateway) printf '%s' $'=== Webchat-Gateway wird aktualisiert ===' ;;
         gateway_failed) printf '%s' $'Das Webchat-Gateway konnte nicht aktualisiert werden. Führe python3 scripts/webchat.py up erneut aus.' ;;
+        h_cache) printf '%s' $'=== Build-Cache wird bereinigt ===' ;;
         h_status) printf '%s' $'=== Status ===' ;;
+        cache_failed) printf '%s' $'Der Build-Cache wurde nicht bereinigt. Die laufenden Container sind nicht betroffen.' ;;
     esac
 }
 
@@ -108,7 +113,9 @@ update_text_es() {
         h_swapping) printf '%s' $'=== Sustituyendo el contenedor ===' ;;
         h_gateway) printf '%s' $'=== Actualizando la pasarela del chat web ===' ;;
         gateway_failed) printf '%s' $'No se pudo actualizar la pasarela del chat web. Ejecuta python3 scripts/webchat.py up para reintentar.' ;;
+        h_cache) printf '%s' $'=== Limpiando la caché de compilación ===' ;;
         h_status) printf '%s' $'=== Estado ===' ;;
+        cache_failed) printf '%s' $'No se pudo limpiar la caché de compilación. Los contenedores en ejecución no se ven afectados.' ;;
     esac
 }
 
@@ -135,7 +142,9 @@ update_text_fr() {
         h_swapping) printf '%s' $'=== Remplacement du conteneur ===' ;;
         h_gateway) printf '%s' $'=== Mise à jour de la passerelle du chat web ===' ;;
         gateway_failed) printf '%s' $'La passerelle du chat web n’a pas été mise à jour. Relance python3 scripts/webchat.py up.' ;;
+        h_cache) printf '%s' $'=== Nettoyage du cache de build ===' ;;
         h_status) printf '%s' $'=== État ===' ;;
+        cache_failed) printf '%s' $'Le cache de build n’a pas été nettoyé. Les conteneurs en cours d’exécution ne sont pas affectés.' ;;
     esac
 }
 
@@ -162,7 +171,9 @@ update_text_id() {
         h_swapping) printf '%s' $'=== Mengganti kontainer ===' ;;
         h_gateway) printf '%s' $'=== Memperbarui gateway chat web ===' ;;
         gateway_failed) printf '%s' $'Gateway chat web tidak berhasil diperbarui. Jalankan kembali python3 scripts/webchat.py up.' ;;
+        h_cache) printf '%s' $'=== Membersihkan cache build ===' ;;
         h_status) printf '%s' $'=== Status ===' ;;
+        cache_failed) printf '%s' $'Cache build tidak berhasil dibersihkan. Kontainer yang berjalan tidak terpengaruh.' ;;
     esac
 }
 
@@ -189,7 +200,9 @@ update_text_nl() {
         h_swapping) printf '%s' $'=== Container vervangen ===' ;;
         h_gateway) printf '%s' $'=== Webchatgateway bijwerken ===' ;;
         gateway_failed) printf '%s' $'De webchatgateway kon niet worden bijgewerkt. Voer python3 scripts/webchat.py up opnieuw uit.' ;;
+        h_cache) printf '%s' $'=== Buildcache opschonen ===' ;;
         h_status) printf '%s' $'=== Status ===' ;;
+        cache_failed) printf '%s' $'De buildcache kon niet worden opgeschoond. De draaiende containers worden niet beïnvloed.' ;;
     esac
 }
 
@@ -216,7 +229,9 @@ update_text_pt() {
         h_swapping) printf '%s' $'=== Trocando o contêiner ===' ;;
         h_gateway) printf '%s' $'=== Atualizando o gateway do chat web ===' ;;
         gateway_failed) printf '%s' $'O gateway do chat web não foi atualizado. Execute python3 scripts/webchat.py up para tentar novamente.' ;;
+        h_cache) printf '%s' $'=== Limpando o cache de build ===' ;;
         h_status) printf '%s' $'=== Estado ===' ;;
+        cache_failed) printf '%s' $'O cache de build não foi limpo. Os contêineres em execução não são afetados.' ;;
     esac
 }
 
@@ -243,7 +258,9 @@ update_text_ru() {
         h_swapping) printf '%s' $'=== Замена контейнера ===' ;;
         h_gateway) printf '%s' $'=== Обновление шлюза веб-чата ===' ;;
         gateway_failed) printf '%s' $'Не удалось обновить шлюз веб-чата. Повтори команду python3 scripts/webchat.py up.' ;;
+        h_cache) printf '%s' $'=== Очистка кэша сборки ===' ;;
         h_status) printf '%s' $'=== Состояние ===' ;;
+        cache_failed) printf '%s' $'Не удалось очистить кэш сборки. Работающие контейнеры не затронуты.' ;;
     esac
 }
 
@@ -272,7 +289,9 @@ update_text_ko() {
         h_swapping) printf '%s' $'=== 컨테이너 교체 중 ===' ;;
         h_gateway) printf '%s' $'=== 웹챗 게이트웨이 갱신 중 ===' ;;
         gateway_failed) printf '%s' $'웹챗 게이트웨이를 갱신하지 못했어요. python3 scripts/webchat.py up 을 다시 실행하세요.' ;;
+        h_cache) printf '%s' $'=== 빌드 캐시 정리 중 ===' ;;
         h_status) printf '%s' $'=== 상태 ===' ;;
+        cache_failed) printf '%s' $'빌드 캐시를 정리하지 못했어요. 실행 중인 컨테이너에는 영향이 없어요.' ;;
     esac
 }
 
@@ -459,6 +478,12 @@ if webchat_profile_enabled; then
         gateway_failed=1
     fi
 fi
+
+# CACHEBUST rebuilds the CLI layers each time, so their old cache is not reused.
+# Keep cache used by builds in the last 24 hours; cleanup failure is non-fatal.
+echo ""
+say h_cache
+docker builder prune -f --filter "until=24h" || say_err cache_failed
 
 echo ""
 say h_status

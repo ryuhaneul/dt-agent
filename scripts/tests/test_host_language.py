@@ -211,6 +211,7 @@ echo "docker $*" >> "$FAKE_LOG"
 case "$1" in
     inspect) [ "${FAKE_NO_CONTAINER:-}" = 1 ] && exit 1; echo true ;;
     compose) [ "$2" = ps ] && echo "NAME STATUS fixture-container Up" ;;
+    builder) [ "${FAKE_PRUNE_FAIL:-}" = 1 ] && exit 1 ;;
     exec)
         case "$*" in
             *"python3 -c"*) echo "claude" ;;
@@ -351,10 +352,57 @@ class MaintenanceScriptTests(unittest.TestCase):
                 result, log = self.run_script('rebuild.sh', language=language, locale=locale)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 shown = language or 'ko'
-                for key in ('h_building_images', 'h_recreating', 'h_status'):
+                for key in ('h_building_images', 'h_recreating', 'h_cache', 'h_status'):
                     self.assertIn(self.message('rebuild', key, shown), result.stdout)
                 calls[(language, locale)] = [c.split(' CACHEBUST')[0] for c in log]
         self.assertEqual(len({tuple(v) for v in calls.values()}), 1)
+
+    def test_update_prunes_build_cache_after_swap(self):
+        self.publish()
+        result, log = self.run_script('update.sh', 'y\ny\n', language='en')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prune = 'docker builder prune -f --filter until=24h'
+        self.assertEqual(log.count(prune), 1)
+        self.assertLess(log.index('docker compose up -d'), log.index(prune))
+        self.assertLess(log.index(prune), log.index('docker compose ps'))
+        self.assertIn(self.message('update', 'h_cache', 'en'), result.stdout)
+
+    def test_update_without_swap_does_not_prune_build_cache(self):
+        result, log = self.run_script('update.sh', 'n\n', language='en')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.message('update', 'up_to_date', 'en'), result.stdout)
+        self.assertFalse(any(c.startswith('docker builder prune') for c in log))
+        self.publish()
+        result, log = self.run_script('update.sh', 'n\n', language='en')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.message('update', 'aborted', 'en'), result.stdout)
+        self.assertFalse(any(c.startswith('docker builder prune') for c in log))
+
+    def test_update_prune_failure_is_nonfatal(self):
+        self.publish()
+        result, log = self.run_script('update.sh', 'y\ny\n', language='en', FAKE_PRUNE_FAIL='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.message('update', 'cache_failed', 'en'), result.stderr)
+        self.assertLess(log.index('docker builder prune -f --filter until=24h'), log.index('docker compose ps'))
+
+    def test_rebuild_prunes_build_cache_after_swap(self):
+        result, log = self.run_script('rebuild.sh', language='en')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(log[0].startswith('docker compose build '))
+        self.assertEqual(log[1:], ['docker compose up -d', 'docker builder prune -f --filter until=24h',
+                                  'docker compose ps'])
+
+    def test_rebuild_prune_failure_is_nonfatal(self):
+        result, log = self.run_script('rebuild.sh', language='en', FAKE_PRUNE_FAIL='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.message('rebuild', 'cache_failed', 'en'), result.stderr)
+        self.assertLess(log.index('docker builder prune -f --filter until=24h'), log.index('docker compose ps'))
+
+    def test_prune_messages_follow_the_language(self):
+        result, _ = self.run_script('rebuild.sh', language='ko', FAKE_PRUNE_FAIL='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.message('rebuild', 'h_cache', 'ko'), result.stdout)
+        self.assertIn(self.message('rebuild', 'cache_failed', 'ko'), result.stderr)
 
     def test_update_decisions_do_not_depend_on_the_language(self):
         self.publish()
