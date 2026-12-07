@@ -331,7 +331,7 @@ Zone rules (`workspace/init.py`):
 
 - Zone 2 overwrite:
   - `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`
-  - tool scripts under `workspace/tools/` (root `_tool_shared.py`) and `workspace/tools/{cron,webhook,agent,task,memory,media,browser}_tools/*.py`; a user-edited copy is backed up to `.py.bak` (never overwriting an earlier backup) before replacement, see `modules/workspace.md`
+  - tool scripts: every `.py` file directly in `workspace/tools/` and in `workspace/tools/{cron,webhook,agent,task,memory,media,browser}_tools/`; a user-edited copy is backed up to `.py.bak` (never overwriting an earlier backup) before replacement, see `modules/workspace.md`
 - Zone 3 seed-once for other files
 - `RULES*.md` templates are selected/deployed by `RulesSelector`
 

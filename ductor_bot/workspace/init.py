@@ -30,8 +30,8 @@ _ZONE2_FILES = frozenset(_RULE_FILE_NAMES)
 # Paths are relative to home_defaults root (include workspace/ prefix).
 _ZONE2_PY_DIRS = frozenset(
     {
-        # Only ``_tool_shared.py`` (the argument parser every tool loads) and ``_secrets.py``
-        # (the secrets loader) sit directly in tools/.
+        # Modules directly in tools/, such as ``_tool_shared.py`` (the argument parser every
+        # tool loads) and ``_secrets.py`` (the secrets loader).
         "workspace/tools",
         "workspace/tools/cron_tools",
         "workspace/tools/webhook_tools",
