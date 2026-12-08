@@ -571,6 +571,7 @@ resume_hint = "이 태스크의 대화를 이어가려면 다음을 사용하세
 bot_restarted = "태스크가 실행 중일 때 봇이 재시작됐어요"
 timeout = "{secs}초 후 시간 초과"
 stale_killed = "{secs}초 후 멈춘 프로세스를 종료했어요"
+exit_after_answer = "CLI가 결과를 보고한 후 코드 {code}(으)로 종료됐어요"
 cli_error = "CLI 오류"
 
 [crash]

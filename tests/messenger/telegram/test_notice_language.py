@@ -60,6 +60,11 @@ TASK_REASONS = [
     ("Bot restarted while task was running", "task_error.bot_restarted", {}),
     ("Timeout after 90s", "task_error.timeout", {"secs": "90"}),
     ("stale process killed after 12s", "task_error.stale_killed", {"secs": "12"}),
+    (
+        "CLI exited with code 1 after reporting a result",
+        "task_error.exit_after_answer",
+        {"code": "1"},
+    ),
     ("CLI error", "task_error.cli_error", {}),
 ]
 
@@ -346,6 +351,23 @@ class TestTaskNotices:
             _env(origin=Origin.TASK_RESULT, status="failed", metadata={"name": "build"})
         )
         assert no_reason == t("notice.task_failed", name="build", reason=t("notice.unknown"))
+
+
+@pytest.mark.parametrize("language", ["de", "es", "fr", "id", "nl", "pt", "ru"])
+async def test_exit_after_answer_reason_line(language: str) -> None:
+    i18n.init(language)
+    reason = "CLI exited with code 1 after reporting a result"
+    note = await _sent(
+        _env(
+            origin=Origin.TASK_RESULT,
+            status="failed",
+            metadata={"name": "build", "error": reason},
+        )
+    )
+    assert note == t(
+        "notice.task_failed", name="build", reason=t("task_error.exit_after_answer", code="1")
+    )
+    _shown_differs(language, note, _english("notice.task_failed", name="build", reason=reason))
 
 
 def test_task_result_keeps_the_english_error_for_the_parent_and_the_store() -> None:

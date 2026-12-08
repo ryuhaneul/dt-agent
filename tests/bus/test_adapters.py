@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import pytest
+
 from ductor_bot.bus.adapters import (
     from_background_result,
     from_cron_result,
@@ -78,6 +80,8 @@ class _FakeTaskResult:
     task_folder: str = "/tmp/tasks/t1"
     original_prompt: str = "find info about X"
     thread_id: int | None = None
+    exit_after_answer_code: int | None = None
+    exit_after_answer_blank: bool = False
 
 
 # -- Tests ---------------------------------------------------------------------
@@ -282,6 +286,67 @@ def test_from_task_result_failed() -> None:
     assert env.metadata["error"] == "crash"
     assert "BACKGROUND TASK FAILED" in env.prompt
     assert "crash" in env.prompt
+
+
+def test_from_task_result_failed_after_answer() -> None:
+    env = from_task_result(
+        _FakeTaskResult(
+            status="failed",
+            error="CLI exited with code 1 after reporting a result",
+            result_text="Final answer",
+            exit_after_answer_code=1,
+        )
+    )
+    assert env.prompt == (
+        "[BACKGROUND TASK FAILED: task_id='t1' name='research']\n"
+        "Error: CLI exited with code 1 after reporting a result\n"
+        "Provider: claude/sonnet | Duration: 5s\n\n"
+        "Output reported before the exit (pass it on to the user and say that part "
+        "of the work may be unfinished):\nFinal answer\n[END TASK OUTPUT]\n\n"
+        "Original task: find info about X\n\n"
+        "Inform the user that the background task 'research' failed and suggest next steps."
+    )
+
+
+def test_from_task_result_failed_after_blank_answer() -> None:
+    appended = (
+        "\n\n---\nTo continue this task's conversation, use:\n"
+        'python3 tools/task_tools/resume_task.py t1 "your follow-up"'
+    )
+    env = from_task_result(
+        _FakeTaskResult(
+            status="failed",
+            error="CLI exited with code 1 after reporting a result",
+            result_text=appended,
+            exit_after_answer_code=1,
+            exit_after_answer_blank=True,
+        )
+    )
+    assert env.prompt == (
+        "[BACKGROUND TASK FAILED: task_id='t1' name='research']\n"
+        "Error: CLI exited with code 1 after reporting a result\n"
+        "Provider: claude/sonnet | Duration: 5s\n\n"
+        "The task reported no answer text before the exit. "
+        f"Its notes and how to continue it:\n{appended}\n[END TASK OUTPUT]\n\n"
+        "Original task: find info about X\n\n"
+        "Inform the user that the background task 'research' failed and suggest next steps."
+    )
+
+
+@pytest.mark.parametrize(("code", "text"), [(None, "found it"), (1, ""), (1, "  ")])
+def test_from_task_result_failed_without_reported_output(code: int | None, text: str) -> None:
+    env = from_task_result(
+        _FakeTaskResult(
+            status="failed", error="crash", result_text=text, exit_after_answer_code=code
+        )
+    )
+    assert env.prompt == (
+        "[BACKGROUND TASK FAILED: task_id='t1' name='research']\n"
+        "Error: crash\n"
+        "Provider: claude/sonnet | Duration: 5s\n\n"
+        "Original task: find info about X\n\n"
+        "Inform the user that the background task 'research' failed and suggest next steps."
+    )
 
 
 def test_from_task_result_cancelled() -> None:

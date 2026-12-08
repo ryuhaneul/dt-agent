@@ -574,6 +574,7 @@ bot_restarted = "Bot restarted while task was running"
 timeout = "Timeout after {secs}s"
 stale_killed = "stale process killed after {secs}s"
 cli_error = "CLI error"
+exit_after_answer = "CLI exited with code {code} after reporting a result"
 
 [crash]
 matrix_no_credentials = "Matrix AUTH FAILED for {user_id}\n  No access_token, device_id, or password configured.\n  Set 'password' in the matrix section of config.json."

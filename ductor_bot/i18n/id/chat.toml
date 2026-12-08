@@ -571,6 +571,7 @@ resume_hint = "Untuk melanjutkan percakapan tugas ini, gunakan:"
 bot_restarted = "Bot di-restart saat tugas berjalan"
 timeout = "Batas waktu terlampaui setelah {secs} dtk"
 stale_killed = "proses macet dihentikan setelah {secs} dtk"
+exit_after_answer = "CLI berhenti dengan kode {code} setelah melaporkan hasil"
 cli_error = "kesalahan CLI"
 
 [crash]

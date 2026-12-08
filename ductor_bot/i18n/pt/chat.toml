@@ -574,6 +574,7 @@ resume_hint = "Para continuar a conversa desta tarefa, use:"
 bot_restarted = "O bot foi reiniciado enquanto a tarefa estava em execução"
 timeout = "Tempo esgotado após {secs}s"
 stale_killed = "processo travado encerrado após {secs}s"
+exit_after_answer = "A CLI foi encerrada com o código {code} após informar um resultado"
 cli_error = "erro da CLI"
 
 [crash]

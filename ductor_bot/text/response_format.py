@@ -31,6 +31,9 @@ _RESUME_TAIL = re.compile(
 )
 _TIMEOUT_REASON = re.compile(r"Timeout after (?P<secs>\d+)s")
 _STALE_REASON = re.compile(r"stale process killed after (?P<secs>\d+)s")
+_EXIT_AFTER_ANSWER_REASON = re.compile(
+    r"CLI exited with code (?P<code>\d+) after reporting a result"
+)
 
 
 def show_task_error(error: str) -> str:
@@ -54,10 +57,11 @@ def show_task_error(error: str) -> str:
     for pattern, key in (
         (_TIMEOUT_REASON, "task_error.timeout"),
         (_STALE_REASON, "task_error.stale_killed"),
+        (_EXIT_AFTER_ANSWER_REASON, "task_error.exit_after_answer"),
     ):
         found = pattern.fullmatch(error)
         if found:
-            return t(key, secs=found["secs"])
+            return t(key, **found.groupdict())
     return error
 
 

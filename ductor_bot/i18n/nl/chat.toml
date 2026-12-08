@@ -572,6 +572,7 @@ resume_hint = "Gebruik om het gesprek van deze taak voort te zetten:"
 bot_restarted = "Bot is herstart terwijl de taak liep"
 timeout = "Time-out na {secs}s"
 stale_killed = "vastgelopen proces beëindigd na {secs}s"
+exit_after_answer = "CLI is afgesloten met code {code} na het melden van een resultaat"
 cli_error = "CLI-fout"
 
 [crash]

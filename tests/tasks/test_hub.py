@@ -13,7 +13,8 @@ import pytest
 from ductor_bot.cli.codex_cache import CodexModelCache
 from ductor_bot.cli.codex_discovery import CodexModelInfo
 from ductor_bot.cli.process_registry import ProcessRegistry
-from ductor_bot.tasks.hub import TaskHub
+from ductor_bot.cli.types import AgentResponse, ExitAfterAnswer
+from ductor_bot.tasks.hub import TaskHub, _classify_task_response
 from ductor_bot.tasks.models import TaskEntry, TaskResult, TaskSubmit
 from ductor_bot.tasks.registry import TaskRegistry
 from ductor_bot.workspace.paths import DuctorPaths
@@ -115,7 +116,272 @@ class TestSubmit:
         await hub.shutdown()
 
 
+@pytest.mark.parametrize(
+    ("response", "has_pending_question", "expected"),
+    [
+        pytest.param(
+            AgentResponse(
+                "diagnostic", timed_out=True, exit_after_answer=ExitAfterAnswer(1, "answer")
+            ),
+            False,
+            ("failed", "Timeout after 60s"),
+            id="timeout",
+        ),
+        pytest.param(
+            AgentResponse(
+                "diagnostic",
+                stale_killed=True,
+                is_error=True,
+                returncode=143,
+                exit_after_answer=ExitAfterAnswer(143, "answer"),
+            ),
+            False,
+            ("failed", "stale process killed after 12s"),
+            id="stale",
+        ),
+        pytest.param(
+            AgentResponse(
+                "diagnostic",
+                is_error=True,
+                returncode=143,
+                exit_after_answer=ExitAfterAnswer(143, "answer"),
+            ),
+            False,
+            ("cancelled", ""),
+            id="cancelled",
+        ),
+        pytest.param(
+            AgentResponse(
+                "answer", returncode=143, exit_after_answer=ExitAfterAnswer(143, "answer")
+            ),
+            False,
+            ("failed", "CLI exited with code 143 after reporting a result"),
+            id="no-error-143",
+        ),
+        pytest.param(
+            AgentResponse("answer", returncode=1, exit_after_answer=ExitAfterAnswer(1, "answer")),
+            False,
+            ("failed", "CLI exited with code 1 after reporting a result"),
+            id="no-error",
+        ),
+        pytest.param(
+            AgentResponse(
+                "diagnostic",
+                is_error=True,
+                returncode=1,
+                exit_after_answer=ExitAfterAnswer(1, "answer"),
+            ),
+            False,
+            ("failed", "CLI exited with code 1 after reporting a result"),
+            id="error",
+        ),
+        pytest.param(
+            AgentResponse("answer", returncode=1, exit_after_answer=ExitAfterAnswer(1, "answer")),
+            True,
+            ("failed", "CLI exited with code 1 after reporting a result"),
+            id="pending-question",
+        ),
+        pytest.param(
+            MagicMock(
+                result="answer",
+                timed_out=False,
+                stale_killed=False,
+                is_error=False,
+                returncode=1,
+                exit_after_answer=object(),
+            ),
+            False,
+            ("done", ""),
+            id="invalid-metadata",
+        ),
+    ],
+)
+def test_classify_exit_after_answer(
+    response: object, has_pending_question: bool, expected: tuple[str, str]
+) -> None:
+    assert _classify_task_response(response, 60, has_pending_question, 12) == expected
+
+
 class TestRunAndDeliver:
+    @pytest.mark.parametrize("is_error", [False, True])
+    async def test_delivers_exit_after_answer(
+        self, registry: TaskRegistry, tmp_path: Path, is_error: bool
+    ) -> None:
+        answer = "Final answer. " * 20
+        cli = _make_cli_service()
+        cli.execute.return_value = AgentResponse(
+            result="diagnostic" if is_error else "truncated answer",
+            session_id="sess-1",
+            is_error=is_error,
+            returncode=1,
+            exit_after_answer=ExitAfterAnswer(1, answer),
+        )
+        delivered: list[TaskResult] = []
+        handler = AsyncMock(side_effect=delivered.append)
+        hub = TaskHub(
+            registry, MagicMock(workspace=tmp_path), cli_service=cli, config=_make_config()
+        )
+        hub.set_result_handler("main", handler)
+
+        task_id = hub.submit(_submit())
+        memory = registry.taskmemory_path(task_id)
+        memory.parent.mkdir(parents=True, exist_ok=True)
+        memory.write_text("Research findings", encoding="utf-8")
+        await asyncio.sleep(0.1)
+
+        handler.assert_awaited_once()
+        assert len(delivered) == 1
+        result = delivered[0]
+        assert result.status == "failed"
+        assert result.error == "CLI exited with code 1 after reporting a result"
+        assert result.exit_after_answer_code == 1
+        assert result.exit_after_answer_blank is False
+        assert result.result_text == (
+            f"{answer}\n\n---\nCONTENT FROM TASKMEMORY.MD ({memory}):\n\nResearch findings"
+            f"\n\n---\nTo continue this task's conversation, use:\n"
+            f'python3 tools/task_tools/resume_task.py {task_id} "your follow-up"'
+        )
+        entry = registry.get(task_id)
+        assert entry is not None
+        assert entry.status == "failed"
+        assert entry.error == "CLI exited with code 1 after reporting a result"
+        assert entry.result_preview == answer[:200]
+        await hub.shutdown()
+
+    @pytest.mark.parametrize("answer", ["", " \n"])
+    async def test_delivers_blank_exit_after_answer(
+        self, registry: TaskRegistry, tmp_path: Path, answer: str
+    ) -> None:
+        cli = _make_cli_service()
+        cli.execute.return_value = AgentResponse(
+            result=answer,
+            session_id="sess-1",
+            returncode=1,
+            exit_after_answer=ExitAfterAnswer(1, answer),
+        )
+        delivered: list[TaskResult] = []
+        handler = AsyncMock(side_effect=delivered.append)
+        hub = TaskHub(
+            registry, MagicMock(workspace=tmp_path), cli_service=cli, config=_make_config()
+        )
+        hub.set_result_handler("main", handler)
+
+        task_id = hub.submit(_submit())
+        memory = registry.taskmemory_path(task_id)
+        memory.parent.mkdir(parents=True, exist_ok=True)
+        memory.write_text("Research findings", encoding="utf-8")
+        await asyncio.sleep(0.1)
+
+        handler.assert_awaited_once()
+        assert len(delivered) == 1
+        result = delivered[0]
+        assert result.status == "failed"
+        assert result.exit_after_answer_code == 1
+        assert result.exit_after_answer_blank is True
+        assert result.result_text == (
+            f"{answer}\n\n---\nCONTENT FROM TASKMEMORY.MD ({memory}):\n\nResearch findings"
+            f"\n\n---\nTo continue this task's conversation, use:\n"
+            f'python3 tools/task_tools/resume_task.py {task_id} "your follow-up"'
+        )
+        await hub.shutdown()
+
+    @pytest.mark.parametrize("is_error", [False, True])
+    @pytest.mark.parametrize("session_id", ["sess-1", None])
+    async def test_delivers_exit_after_answer_with_unreadable_taskmemory(
+        self, registry: TaskRegistry, tmp_path: Path, is_error: bool, session_id: str | None
+    ) -> None:
+        cli = _make_cli_service()
+        cli.execute.return_value = AgentResponse(
+            result="diagnostic" if is_error else "truncated answer",
+            session_id=session_id,
+            is_error=is_error,
+            returncode=1,
+            exit_after_answer=ExitAfterAnswer(1, "Final answer"),
+        )
+        delivered: list[TaskResult] = []
+        handler = AsyncMock(side_effect=delivered.append)
+        hub = TaskHub(
+            registry, MagicMock(workspace=tmp_path), cli_service=cli, config=_make_config()
+        )
+        hub.set_result_handler("main", handler)
+
+        task_id = hub.submit(_submit())
+        memory = registry.taskmemory_path(task_id)
+        memory.parent.mkdir(parents=True, exist_ok=True)
+        memory.write_bytes(b"\xff")
+        await asyncio.sleep(0.1)
+
+        handler.assert_awaited_once()
+        assert len(delivered) == 1
+        result = delivered[0]
+        assert result.status == "failed"
+        assert result.error == "CLI exited with code 1 after reporting a result"
+        assert result.exit_after_answer_code == 1
+        expected = "Final answer"
+        if session_id:
+            expected += (
+                f"\n\n---\nTo continue this task's conversation, use:\n"
+                f'python3 tools/task_tools/resume_task.py {task_id} "your follow-up"'
+            )
+        assert result.result_text == expected
+        entry = registry.get(task_id)
+        assert entry is not None
+        assert entry.status == "failed"
+        assert entry.error == "CLI exited with code 1 after reporting a result"
+        assert entry.result_preview == "Final answer"
+        await hub.shutdown()
+
+    @pytest.mark.parametrize(
+        ("is_error", "returncode", "outcome"),
+        [(False, 0, ("done", "")), (False, 1, ("done", "")), (True, 1, ("failed", "task output"))],
+    )
+    async def test_delivers_result_without_exit_after_answer(
+        self,
+        registry: TaskRegistry,
+        tmp_path: Path,
+        is_error: bool,
+        returncode: int,
+        outcome: tuple[str, str],
+    ) -> None:
+        status, error = outcome
+        cli = _make_cli_service()
+        cli.execute.return_value = AgentResponse(
+            result="task output", session_id="sess-1", is_error=is_error, returncode=returncode
+        )
+        delivered: list[TaskResult] = []
+        handler = AsyncMock(side_effect=delivered.append)
+        hub = TaskHub(
+            registry, MagicMock(workspace=tmp_path), cli_service=cli, config=_make_config()
+        )
+        hub.set_result_handler("main", handler)
+
+        task_id = hub.submit(_submit())
+        memory = registry.taskmemory_path(task_id)
+        memory.parent.mkdir(parents=True, exist_ok=True)
+        memory.write_text("Research findings", encoding="utf-8")
+        await asyncio.sleep(0.1)
+
+        handler.assert_awaited_once()
+        assert len(delivered) == 1
+        result = delivered[0]
+        assert result.status == status
+        assert result.error == error
+        assert getattr(result, "exit_after_answer_code", None) is None
+        expected = "task output"
+        if status == "done":
+            expected += (
+                f"\n\n---\nCONTENT FROM TASKMEMORY.MD ({memory}):\n\nResearch findings"
+                f"\n\n---\nTo continue this task's conversation, use:\n"
+                f'python3 tools/task_tools/resume_task.py {task_id} "your follow-up"'
+            )
+        assert result.result_text == expected
+        entry = registry.get(task_id)
+        assert entry is not None
+        assert entry.status == status
+        assert entry.error == error
+        assert entry.result_preview == "task output"
+        await hub.shutdown()
+
     async def test_delivers_success_result(self, registry: TaskRegistry, tmp_path: Path) -> None:
         delivered: list[TaskResult] = []
         handler = AsyncMock(side_effect=delivered.append)

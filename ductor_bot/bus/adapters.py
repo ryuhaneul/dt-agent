@@ -435,11 +435,22 @@ def _build_task_injection_prompt(result: TaskResult) -> str:
     """Build the prompt injected into the parent agent's session."""
     task_id = result.task_id
     if result.status in ("failed", "timeout"):
+        output = ""
+        if result.exit_after_answer_code is not None and result.result_text.strip():
+            heading = (
+                "The task reported no answer text before the exit. "
+                "Its notes and how to continue it:"
+                if result.exit_after_answer_blank
+                else "Output reported before the exit (pass it on to the user and say that "
+                "part of the work may be unfinished):"
+            )
+            output = f"{heading}\n{result.result_text}\n[END TASK OUTPUT]\n\n"
         return (
             f"[BACKGROUND TASK FAILED: task_id='{task_id}' name='{result.name}']\n"
             f"Error: {result.error}\n"
             f"Provider: {result.provider}/{result.model} | "
             f"Duration: {result.elapsed_seconds:.0f}s\n\n"
+            f"{output}"
             f"Original task: {result.original_prompt}\n\n"
             f"Inform the user that the background task '{result.name}' failed "
             f"and suggest next steps."

@@ -572,6 +572,7 @@ resume_hint = "Um die Unterhaltung dieser Aufgabe fortzusetzen, verwende:"
 bot_restarted = "Bot wurde neu gestartet, während die Aufgabe lief"
 timeout = "Zeitüberschreitung nach {secs}s"
 stale_killed = "hängender Prozess nach {secs}s beendet"
+exit_after_answer = "CLI wurde nach Ausgabe eines Ergebnisses mit Code {code} beendet"
 cli_error = "CLI-Fehler"
 
 [crash]

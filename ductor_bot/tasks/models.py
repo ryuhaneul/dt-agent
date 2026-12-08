@@ -244,3 +244,9 @@ class TaskResult:
     task_folder: str = ""
     original_prompt: str = ""
     thread_id: int | None = None
+    # Set when the CLI reported its final answer and then exited with this code:
+    # ``status`` is "failed" and ``result_text`` holds that answer.
+    exit_after_answer_code: int | None = None
+    # True when that answer was blank: ``result_text`` then holds only what the hub
+    # appended to it (TASKMEMORY.md content, resume hint).
+    exit_after_answer_blank: bool = False

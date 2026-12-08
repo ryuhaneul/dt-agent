@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from ductor_bot.cli.autocompact import validate_autocompact
 from ductor_bot.cli.claude_features import snapshot_refresh_active
 from ductor_bot.cli.param_resolver import check_task_reasoning_effort
-from ductor_bot.cli.types import AgentRequest
+from ductor_bot.cli.types import AgentRequest, ExitAfterAnswer
 from ductor_bot.config import AutocompactValue
 from ductor_bot.errors import DuctorError
 from ductor_bot.infra.input_context import current_input_context, received_at
@@ -972,6 +972,8 @@ class TaskHub:
             if inflight is not None:
                 inflight.status_final = True
             status, error = _classify_task_response(response, timeout, has_pending, elapsed)
+            ea = _exit_after_answer(response) if status == "failed" else None
+            shown_result = ea.answer if ea is not None else (response.result or "")
             if status == "cancelled" and self._interrupted_by_shutdown(entry, elapsed, response):
                 return
 
@@ -985,11 +987,11 @@ class TaskHub:
                 completed_at=time.time(),
                 elapsed_seconds=elapsed,
                 error=error,
-                result_preview=(response.result or "")[:_RESULT_PREVIEW_LEN],
+                result_preview=shown_result[:_RESULT_PREVIEW_LEN],
                 num_turns=total_turns,
             )
 
-            result_text = response.result or ""
+            result_text = shown_result
             session_id = response.session_id or ""
 
             # Append TASKMEMORY.md content so the parent gets the full picture.
@@ -998,9 +1000,13 @@ class TaskHub:
             if status in {"done", "cancelled"}:
                 taskmemory = self._registry.taskmemory_path(entry.task_id)
                 result_text = _append_taskmemory(result_text, taskmemory)
+            elif ea is not None:
+                result_text = _append_taskmemory_keeping_answer(
+                    result_text, self._registry.taskmemory_path(entry.task_id)
+                )
 
             # Append resume hint so the parent agent knows it can follow up
-            if status == "done" and session_id:
+            if (status == "done" or ea is not None) and session_id:
                 result_text += (
                     f"\n\n---\nTo continue this task's conversation, use:\n"
                     f'python3 tools/task_tools/resume_task.py {entry.task_id} "your follow-up"'
@@ -1025,6 +1031,8 @@ class TaskHub:
                         task_folder=str(self._registry.task_folder(entry.task_id)),
                         original_prompt=entry.original_prompt,
                         thread_id=entry.thread_id,
+                        exit_after_answer_code=ea.code if ea is not None else None,
+                        exit_after_answer_blank=ea is not None and not ea.answer.strip(),
                     )
                 )
             )
@@ -1156,6 +1164,25 @@ _TASKMEMORY_MAX_LEN = 4000
 _CANCEL_RETURNCODES = frozenset({143, 137, -15, -9})
 
 
+def _exit_after_answer(response: object) -> ExitAfterAnswer | None:
+    """The answer a CLI reported before exiting non-zero, unless another rule comes first.
+
+    Timeout, stale cleanup and the cancel exit codes of an error response keep their own
+    classification.
+    """
+    ea = getattr(response, "exit_after_answer", None)
+    if not isinstance(ea, ExitAfterAnswer):
+        return None
+    if getattr(response, "timed_out", False) or getattr(response, "stale_killed", False) is True:
+        return None
+    if (
+        getattr(response, "is_error", False)
+        and getattr(response, "returncode", None) in _CANCEL_RETURNCODES
+    ):
+        return None
+    return ea
+
+
 def _classify_task_response(
     response: object, timeout: float, has_pending_question: bool, elapsed: float = 0.0
 ) -> tuple[str, str]:
@@ -1170,13 +1197,14 @@ def _classify_task_response(
         return "failed", f"Timeout after {timeout:.0f}s"
     if getattr(response, "stale_killed", False) is True:
         return "failed", f"stale process killed after {elapsed:.0f}s"
+    ea = _exit_after_answer(response)
+    if ea is not None:
+        return "failed", f"CLI exited with code {ea.code} after reporting a result"
     if getattr(response, "is_error", False):
         if getattr(response, "returncode", None) in _CANCEL_RETURNCODES:
             return "cancelled", ""
         return "failed", getattr(response, "result", None) or "CLI error"
-    if has_pending_question:
-        return "waiting", ""
-    return "done", ""
+    return ("waiting" if has_pending_question else "done"), ""
 
 
 def _question_prompt(entry: TaskEntry, question: str, *, earlier_run: bool = False) -> str:
@@ -1199,6 +1227,18 @@ def _question_prompt(entry: TaskEntry, question: str, *, earlier_run: bool = Fal
         f"Only what you send with resume_task.py reaches the task; "
         f"your normal reply to this message goes to the user chat."
     )
+
+
+def _append_taskmemory_keeping_answer(result_text: str, taskmemory_path: Path) -> str:
+    """Like ``_append_taskmemory``, but a file that cannot be read leaves *result_text* as it is.
+
+    Used for an answer reported before a non-zero exit: it must reach the parent either way.
+    """
+    try:
+        return _append_taskmemory(result_text, taskmemory_path)
+    except (OSError, ValueError):
+        logger.warning("Could not read TASKMEMORY.md at %s", taskmemory_path)
+        return result_text
 
 
 def _append_taskmemory(result_text: str, taskmemory_path: Path) -> str:
