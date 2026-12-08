@@ -534,3 +534,19 @@ async def test_stream_close_is_independent_of_warning_cleanup(
                     await asyncio.wait_for(warning_released.wait(), 2)
     finally:
         loop.set_exception_handler(previous_handler)
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_flag_stale_clears_exit_after_answer(stale: bool) -> None:
+    from ductor_bot.cli.stream_events import ResultEvent
+    from ductor_bot.cli.types import ExitAfterAnswer
+
+    reg = ProcessRegistry()
+    tracked = reg.register(1, _make_process([]), "main")
+    tracked.stale_killed = stale
+    flag = ExitAfterAnswer(1, "answer")
+    event = ResultEvent(type="result", result="diagnostic", is_error=True, returncode=1,
+                        exit_after_answer=flag)
+    assert executor._flag_stale(event, tracked) is event
+    assert event == ResultEvent(type="result", result="diagnostic", is_error=True, returncode=1,
+                                stale_killed=stale, exit_after_answer=None if stale else flag)

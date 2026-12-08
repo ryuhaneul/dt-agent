@@ -27,6 +27,21 @@ def task_id_from_label(process_label: str) -> str:
     return ""
 
 
+@dataclass(frozen=True, slots=True)
+class ExitAfterAnswer:
+    """A non-zero process exit after a final answer."""
+
+    code: int
+    answer: str
+
+
+def make_exit_after_answer(code: int | None, answer: str | None) -> ExitAfterAnswer | None:
+    """Record a positive exit code only when a final answer exists."""
+    if isinstance(code, int) and not isinstance(code, bool) and code > 0 and answer is not None:
+        return ExitAfterAnswer(code, answer)
+    return None
+
+
 class CLIResponse(BaseModel):
     """Response from a CLI call -- provider-agnostic.
 
@@ -45,6 +60,7 @@ class CLIResponse(BaseModel):
     duration_ms: float | None = None
     duration_api_ms: float | None = None
     num_turns: int | None = None
+    exit_after_answer: ExitAfterAnswer | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,3 +123,4 @@ class AgentResponse:
     stream_fallback: bool = False
     stderr: str = ""
     stale_killed: bool = False
+    exit_after_answer: ExitAfterAnswer | None = None

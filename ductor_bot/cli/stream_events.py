@@ -8,6 +8,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from ductor_bot.cli.types import ExitAfterAnswer
+
 logger = logging.getLogger(__name__)
 
 
@@ -60,6 +62,7 @@ class ResultEvent(StreamEvent):
     duration_api_ms: float | None = None
     num_turns: int | None = None
     stale_killed: bool = False  # the stale cleanup killed the process
+    exit_after_answer: ExitAfterAnswer | None = None
 
 
 class ToolUseEvent(StreamEvent):

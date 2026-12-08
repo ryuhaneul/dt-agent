@@ -66,6 +66,26 @@ def parse_codex_jsonl(raw: str, *, private_output: bool = False) -> tuple[str, s
     return "\n".join(result_parts).strip(), thread_id, saw_usage
 
 
+def codex_turn_completed(raw: str) -> bool:
+    """Return whether the last turn-ending event reports completion."""
+    completed = False
+    for raw_line in raw.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            data = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        if data.get("type") == "turn.completed":
+            completed = True
+        elif data.get("type") == "turn.failed":
+            completed = False
+    return completed
+
+
 def _try_parse_json(line: str, *, private_output: bool = False) -> dict[str, Any] | None:
     """Try to parse a line as JSON dict, return None on failure."""
     try:

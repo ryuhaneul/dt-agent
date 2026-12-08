@@ -43,6 +43,7 @@ from ductor_bot.cli.executor import (
     PostHandler,
     SubprocessResult,
     SubprocessSpec,
+    _default_post_handler,
     run_oneshot_subprocess,
     run_streaming_subprocess,
 )
@@ -75,7 +76,7 @@ from ductor_bot.cli.stream_events import (
     ToolUseEvent,
     parse_stream_line,
 )
-from ductor_bot.cli.types import CLIResponse
+from ductor_bot.cli.types import CLIResponse, ExitAfterAnswer, make_exit_after_answer
 from ductor_bot.config import resolve_user_timezone
 
 if TYPE_CHECKING:
@@ -106,6 +107,23 @@ class _PromptFiles:
 
 
 @dataclass(slots=True)
+class _StreamAnswer:
+    """Track only events emitted by the stdout line handler."""
+
+    text: list[str] = field(default_factory=list)
+    answer: str | None = None
+
+    def observe(self, event: StreamEvent) -> None:
+        if isinstance(event, AssistantTextDelta):
+            self.text.append(event.text)
+        elif isinstance(event, ResultEvent):
+            self.answer = None if event.is_error else (event.result or "".join(self.text))
+
+    def exit_after_answer(self, code: int | None) -> ExitAfterAnswer | None:
+        return make_exit_after_answer(code, self.answer)
+
+
+@dataclass(slots=True)
 class _StreamPassOutcome:
     """Buffered result of one streaming pass (used to decide fallback)."""
 
@@ -114,6 +132,8 @@ class _StreamPassOutcome:
     stderr_text: str = ""
     returncode: int | None = None
     rate_limit_events: list[object] = field(default_factory=list)
+    stream_answer: _StreamAnswer = field(default_factory=_StreamAnswer)
+    stale_killed: bool = False
 
 
 class ClaudeCodeCLI(BaseCLI):
@@ -665,7 +685,11 @@ class ClaudeCodeCLI(BaseCLI):
                     extra_env=extra_env or None,
                     terminate_on_close=slot_name != DEFAULT_SLOT,
                 ),
-                line_handler=partial(self._usage_line_handler, usage_events=usage_events),
+                line_handler=partial(
+                    self._usage_line_handler,
+                    usage_events=usage_events,
+                    stream_answer=capture.stream_answer,
+                ),
                 provider_label="CLI",
                 post_handler=_make_capturing_post_handler(capture),
             )
@@ -674,6 +698,14 @@ class ClaudeCodeCLI(BaseCLI):
                     if isinstance(event, ResultEvent) and capture.final_result is None:
                         capture.final_result = event
                     yield event
+            if capture.final_result is not None and not capture.stale_killed:
+                capture.final_result = capture.final_result.model_copy(
+                    update={
+                        "exit_after_answer": capture.stream_answer.exit_after_answer(
+                            capture.returncode
+                        ),
+                    }
+                )
         finally:
             capture.rate_limit_events = [event for event, _ in usage_events]
             try:
@@ -791,6 +823,21 @@ class ClaudeCodeCLI(BaseCLI):
         """Run one streaming pass, yielding events as they are parsed."""
         prompt_files = self._write_prompt_files()
         usage_events: list[tuple[object, int]] = []
+        stream_answer = _StreamAnswer()
+
+        async def post_handler(result: SubprocessResult) -> AsyncGenerator[StreamEvent, None]:
+            async for event in _default_post_handler(result):
+                out = event
+                if isinstance(event, ResultEvent):
+                    out = event.model_copy(
+                        update={
+                            "exit_after_answer": stream_answer.exit_after_answer(
+                                result.process.returncode
+                            ),
+                        }
+                    )
+                yield out
+
         try:
             cmd = await asyncio.to_thread(
                 self._build_command_streaming,
@@ -813,8 +860,11 @@ class ClaudeCodeCLI(BaseCLI):
                     stdin_text=prompt,
                     extra_env=extra_env or None,
                 ),
-                line_handler=partial(self._usage_line_handler, usage_events=usage_events),
+                line_handler=partial(
+                    self._usage_line_handler, usage_events=usage_events, stream_answer=stream_answer
+                ),
                 provider_label="CLI",
+                post_handler=post_handler,
             )
             async with contextlib.aclosing(stream):
                 async for event in stream:
@@ -843,7 +893,11 @@ class ClaudeCodeCLI(BaseCLI):
                 logger.warning("Claude usage save failed: %s", type(exc).__name__)
 
     async def _usage_line_handler(
-        self, line: str, *, usage_events: list[tuple[object, int]]
+        self,
+        line: str,
+        *,
+        usage_events: list[tuple[object, int]],
+        stream_answer: _StreamAnswer | None = None,
     ) -> AsyncGenerator[StreamEvent, None]:
         if '"rate_limit_event"' in line:
             captured_at = int(time.time())
@@ -851,6 +905,8 @@ class ClaudeCodeCLI(BaseCLI):
         async for event in _claude_line_handler(
             line, include_partial_messages=self._config.include_partial_messages
         ):
+            if stream_answer is not None:
+                stream_answer.observe(event)
             yield event
 
     def _write_prompt_files(self) -> _PromptFiles:
@@ -921,6 +977,7 @@ def _make_capturing_post_handler(
             result.stderr_bytes.decode(errors="replace") if result.stderr_bytes else ""
         )
         outcome.returncode = result.process.returncode
+        outcome.stale_killed = result.stale_killed
         # Claude CLI emits a rich final `result` event on rate limits
         # (is_error=true, result="You've hit your limit ..."); only synthesize
         # a placeholder when the stream did NOT already produce one, so we
@@ -1030,6 +1087,8 @@ def _parse_response(
             else response.result[:200],
         )
     else:
+        if data.get("type") == "result":
+            response.exit_after_answer = make_exit_after_answer(returncode, response.result)
         logger.info(
             "CLI done session=%s turns=%s duration_ms=%.0f",
             (response.session_id or "?")[:8],

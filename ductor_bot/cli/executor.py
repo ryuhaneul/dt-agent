@@ -201,6 +201,7 @@ def _flag_stale(event: StreamEvent, tracked: TrackedProcess | None) -> StreamEve
     """Carry "the stale cleanup killed it" into the final event of the run."""
     if isinstance(event, ResultEvent) and tracked is not None and tracked.stale_killed:
         event.stale_killed = True
+        event.exit_after_answer = None
     return event
 
 
@@ -210,6 +211,7 @@ class SubprocessResult:
 
     process: asyncio.subprocess.Process
     stderr_bytes: bytes
+    stale_killed: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -407,7 +409,13 @@ async def run_streaming_subprocess(  # noqa: C901, PLR0912, PLR0915 -- subproces
         raise
 
     handler = post_handler or _default_post_handler
-    async for event in handler(SubprocessResult(process=process, stderr_bytes=stderr_bytes)):
+    async for event in handler(
+        SubprocessResult(
+            process=process,
+            stderr_bytes=stderr_bytes,
+            stale_killed=tracked is not None and tracked.stale_killed,
+        )
+    ):
         yield _flag_stale(event, tracked)
 
 
@@ -583,6 +591,7 @@ async def run_oneshot_subprocess(
     response = parse_output(stdout, stderr, process.returncode)
     if tracked and tracked.stale_killed:
         response.stale_killed = True
+        response.exit_after_answer = None
     return response
 
 

@@ -119,3 +119,31 @@ def test_codex_parse_usage_fallback() -> None:
     line = json.dumps({"usage": {"total_tokens": 999}})
     _, _, saw_usage = parse_codex_jsonl(line)
     assert saw_usage is True
+
+
+def test_claude_exit_after_answer() -> None:
+    from ductor_bot.cli.types import ExitAfterAnswer
+
+    for answer in ("", "a" * 2500):
+        final = {"type": "result", "result": answer}
+        for payload in (final, [{"type": "assistant"}, final]):
+            raw = json.dumps(payload).encode()
+            response = _parse_response(raw, b"warning", 1)
+            assert response.exit_after_answer == ExitAfterAnswer(1, answer)
+            assert response.model_dump(exclude={"exit_after_answer", "returncode"}) == (
+                _parse_response(raw, b"warning", 0).model_dump(
+                    exclude={"exit_after_answer", "returncode"}
+                )
+            )
+            for code in (0, -1, None, True):
+                assert _parse_response(raw, b"", code).exit_after_answer is None
+
+    for raw in (
+        b"",
+        b"broken",
+        b"[]",
+        b'{"type":"assistant","result":"text"}',
+        b'{"type":"result","is_error":true,"result":"error"}',
+        b'[{"type":"result","result":"ok"},{"type":"result","is_error":true}]',
+    ):
+        assert _parse_response(raw, b"", 1).exit_after_answer is None

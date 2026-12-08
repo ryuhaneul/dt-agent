@@ -8,7 +8,7 @@ import json
 import logging
 import os
 from collections.abc import AsyncGenerator, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -28,8 +28,13 @@ from ductor_bot.cli.gemini_utils import (
     find_gemini_cli,
     find_gemini_cli_js,
 )
-from ductor_bot.cli.stream_events import ResultEvent, StreamEvent, SystemInitEvent
-from ductor_bot.cli.types import CLIResponse
+from ductor_bot.cli.stream_events import (
+    AssistantTextDelta,
+    ResultEvent,
+    StreamEvent,
+    SystemInitEvent,
+)
+from ductor_bot.cli.types import CLIResponse, make_exit_after_answer
 from ductor_bot.config import NULLISH_TEXT_VALUES
 from ductor_bot.infra.platform import CREATION_FLAGS as _CREATION_FLAGS
 from ductor_bot.infra.process_tree import force_kill_process_tree
@@ -49,16 +54,23 @@ class _GeminiStreamState:
 
     last_session_id: str | None
     saw_result: bool = False
+    last_result: ResultEvent | None = None
+    text: list[str] = field(default_factory=list)
+    answer: str | None = None
 
     def track(self, event: StreamEvent) -> None:
         """Track session + final-result information from one stream event."""
         if isinstance(event, (SystemInitEvent, ResultEvent)) and event.session_id:
             self.last_session_id = event.session_id
 
+        if isinstance(event, AssistantTextDelta):
+            self.text.append(event.text)
         if isinstance(event, ResultEvent):
             self.saw_result = True
             if not event.session_id:
                 event.session_id = self.last_session_id
+            self.last_result = event
+            self.answer = None if event.is_error else (event.result or "".join(self.text))
 
 
 class GeminiCLI(BaseCLI):
@@ -201,7 +213,10 @@ class GeminiCLI(BaseCLI):
             finally:
                 self._untrack_process(reg, tracked)
 
-            return _parse_response(stdout, stderr, process.returncode)
+            response = _parse_response(stdout, stderr, process.returncode)
+            if tracked is not None and tracked.stale_killed:
+                response.exit_after_answer = None
+            return response
         finally:
             await _cleanup_file(system_prompt_path)
 
@@ -273,6 +288,7 @@ class GeminiCLI(BaseCLI):
                 returncode=process.returncode,
                 stderr_bytes=stderr_bytes,
                 state=state,
+                stale_killed=tracked is not None and tracked.stale_killed,
             )
             was_aborted = _stream_aborted(reg, self._config.chat_id, self._config.topic_id)
             if final_event is not None and not timed_out and not was_aborted:
@@ -485,9 +501,15 @@ def _build_stream_exit_event(
     returncode: int | None,
     stderr_bytes: bytes,
     state: _GeminiStreamState,
+    stale_killed: bool = False,
 ) -> ResultEvent | None:
-    """Build a synthetic final ResultEvent when the stream lacked one."""
+    """Build the exit event for a missing result or a positive exit after an answer."""
     if state.saw_result:
+        if stale_killed:
+            return None
+        exit_after_answer = make_exit_after_answer(returncode, state.answer)
+        if exit_after_answer is not None and state.last_result is not None:
+            return state.last_result.model_copy(update={"exit_after_answer": exit_after_answer})
         return None
 
     if returncode == 0:
@@ -554,6 +576,12 @@ def _parse_response(stdout: bytes, stderr: bytes, returncode: int | None) -> CLI
 
     is_cli_error = bool(parsed.get("is_error")) or parsed.get("status") == "error"
     result = extract_result_text(parsed)
+    has_answer = (
+        not is_cli_error
+        and not parsed.get("error")
+        and any(parsed.get(key) is not None for key in ("result", "response", "content", "output"))
+    )
+    exit_after_answer = make_exit_after_answer(returncode, result if has_answer else None)
     if not result and is_cli_error:
         result = _extract_error(parsed)
     if not result:
@@ -566,6 +594,7 @@ def _parse_response(stdout: bytes, stderr: bytes, returncode: int | None) -> CLI
         returncode=returncode,
         stderr=stderr_text,
         duration_ms=stats.get("duration_ms"),
+        exit_after_answer=exit_after_answer,
     )
 
 

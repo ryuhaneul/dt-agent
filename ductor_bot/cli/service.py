@@ -196,7 +196,9 @@ class CLIService:
             codex_usage.schedule_codex_usage_refresh()
         registry = self._process_registry
         if registry.pop_stale_killed(request.chat_id, request.process_label) is True:
-            return replace(response, stale_killed=True)
+            response = replace(response, stale_killed=True)
+        if response.timed_out or response.stale_killed:
+            response = replace(response, exit_after_answer=None)
         return response
 
     async def execute(self, request: AgentRequest) -> AgentResponse:
@@ -378,6 +380,7 @@ class CLIService:
             duration_ms=result_event.duration_ms,
             duration_api_ms=result_event.duration_api_ms,
             num_turns=result_event.num_turns,
+            exit_after_answer=None if timed_out else result_event.exit_after_answer,
         )
         return _cli_response_to_agent_response(cli_resp)
 
@@ -430,6 +433,7 @@ class CLIService:
             duration_ms=resp.duration_ms,
             stream_fallback=True,
             stderr=resp.stderr,
+            exit_after_answer=resp.exit_after_answer,
         )
 
     def resolve_provider(self, request: AgentRequest) -> tuple[str, str]:
@@ -545,4 +549,5 @@ def _cli_response_to_agent_response(
         duration_ms=resp.duration_ms,
         stream_fallback=stream_fallback,
         stderr=resp.stderr,
+        exit_after_answer=resp.exit_after_answer,
     )

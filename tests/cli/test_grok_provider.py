@@ -292,3 +292,123 @@ class TestFactoryAndRegistry:
         assert ModelRegistry.provider_for("grok-composer-2.5-fast") == "grok"
         assert ModelRegistry.provider_for("grok-custom-future") == "grok"
         assert ModelRegistry.provider_for("opus") == "claude"
+
+
+def test_grok_exit_after_answer_parser() -> None:
+    from ductor_bot.cli.types import ExitAfterAnswer
+
+    for answer in ("", "x" * 2500):
+        raw = json.dumps({"text": answer}).encode()
+        for output in (raw, b"noise\n" + raw + b"\nnoise"):
+            assert _parse_response(output, b"", 1).exit_after_answer == ExitAfterAnswer(1, answer)
+            for code in (0, -9, None, True):
+                assert _parse_response(output, b"", code).exit_after_answer is None
+    for raw in (b"", b"broken", b"[]", b'{"type":"error","message":"boom"}', b'{"isError":true}'):
+        assert _parse_response(raw, b"", 1).exit_after_answer is None
+
+
+@pytest.mark.parametrize(
+    ("payload", "legacy_result", "answer"),
+    [
+        ({"sessionId": "s"}, "", None),
+        ({"text": None}, "", None),
+        ({"text": ""}, "", ""),
+        ({"content": "x"}, "x", "x"),
+    ],
+)
+def test_grok_exit_after_answer_requires_answer_key(payload, legacy_result, answer) -> None:
+    from ductor_bot.cli.types import ExitAfterAnswer
+
+    response = _parse_response(json.dumps(payload).encode(), b"", 1)
+    assert response.result == legacy_result
+    assert response.is_error is True
+    assert response.exit_after_answer == (ExitAfterAnswer(1, answer) if answer is not None else None)
+
+
+@pytest.mark.parametrize(
+    ("records", "code", "answer"),
+    [
+        ([{"type": "end", "text": "final"}], 1, "final"),
+        ([{"type": "end"}], 1, "body"),
+        ([{"type": "end"}, {"type": "error", "message": "boom"}], 1, None),
+        ([], 1, None),
+        ([{"type": "end"}], 0, None),
+        ([{"type": "end"}], -9, None),
+        ([{"type": "end"}], True, None),
+    ],
+)
+async def test_grok_stream_exit_after_answer(monkeypatch, records, code, answer) -> None:
+    from ductor_bot.cli.types import ExitAfterAnswer
+
+    monkeypatch.setattr("ductor_bot.cli.grok_provider.which", lambda _: "/usr/bin/grok")
+    cli = GrokCLI(CLIConfig(provider="grok"))
+    proc = MagicMock(spec=asyncio.subprocess.Process)
+    proc.pid = 4321
+    proc.returncode = code
+    proc.wait = AsyncMock(return_value=code)
+    proc.stdout = MagicMock()
+    lines = [{"type": "text", "data": "body"}, *records]
+    proc.stdout.readline = AsyncMock(
+        side_effect=[*(json.dumps(line).encode() + b"\n" for line in lines), b""]
+    )
+    proc.stderr = MagicMock()
+    proc.stderr.read = AsyncMock(return_value=b"diagnostic")
+    with patch("ductor_bot.cli.executor.asyncio.create_subprocess_exec", return_value=proc):
+        events = [event async for event in cli.send_streaming("hello")]
+    expected = [AssistantTextDelta(type="assistant", text="body")]
+    for record in records:
+        result = parse_grok_stream_line(json.dumps(record))[0]
+        assert isinstance(result, ResultEvent)
+        expected.append(result.model_copy(update={"result": result.result or "body"}))
+    if code != 0:
+        expected.append(ResultEvent(
+            type="result", result="diagnostic", is_error=True, returncode=code,
+            exit_after_answer=ExitAfterAnswer(code, answer) if answer is not None else None,
+        ))
+    assert events == expected
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("stale", [False, True])
+async def test_grok_stale_exit_after_answer(monkeypatch, streaming, stale):
+    from ductor_bot.cli.process_registry import ProcessRegistry
+    from ductor_bot.cli.types import ExitAfterAnswer
+
+    reg = ProcessRegistry()
+    monkeypatch.setattr("ductor_bot.cli.grok_provider.which", lambda _: "/usr/bin/grok")
+    cli = GrokCLI(CLIConfig(provider="grok", process_registry=reg))
+    proc = MagicMock(spec=asyncio.subprocess.Process)
+    proc.pid = 4321
+    proc.returncode = None
+    proc.wait = AsyncMock(return_value=1)
+    proc.communicate = AsyncMock(return_value=(b'{"text":"answer","sessionId":"session"}', b"diagnostic"))
+    proc.stdout = MagicMock()
+    proc.stdout.readline = AsyncMock(side_effect=[b'{"type":"end","text":"answer","sessionId":"session"}\n', b""])
+    proc.stderr = MagicMock()
+    proc.stderr.read = AsyncMock(return_value=b"diagnostic")
+    register = reg.register
+
+    def mark(*args, **kwargs):
+        tracked = register(*args, **kwargs)
+        tracked.stale_killed = stale
+        proc.returncode = 1
+        return tracked
+
+    flag = None if stale else ExitAfterAnswer(1, "answer")
+    with (
+        patch.object(reg, "register", side_effect=mark),
+        patch("ductor_bot.cli.executor.asyncio.create_subprocess_exec", return_value=proc),
+    ):
+        if streaming:
+            events = [event async for event in cli.send_streaming("hello")]
+            assert events == [
+                ResultEvent(type="result", result="answer", session_id="session", stale_killed=stale),
+                ResultEvent(type="result", result="diagnostic", is_error=True, returncode=1,
+                            stale_killed=stale, exit_after_answer=flag),
+            ]
+        else:
+            response = await cli.send("hello")
+            assert (response.result, response.is_error, response.returncode) == ("answer", True, 1)
+            assert response.session_id == "session"
+            assert response.stale_killed is stale
+            assert response.exit_after_answer == flag

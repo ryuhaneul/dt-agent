@@ -706,3 +706,49 @@ async def test_stream_event_preserves_cancellation(
             await asyncio.gather(consumer, *svc._stream_close_tasks, return_exceptions=True)
             if stop_task is not None:
                 await stop_task
+
+
+@pytest.mark.parametrize("path", ["execute", "stream", "fallback"])
+@pytest.mark.parametrize("clear", ["none", "timeout", "stale", "registry"])
+async def test_exit_after_answer_service_paths(path: str, clear: str) -> None:
+    from ductor_bot.cli.stream_events import ResultEvent
+    from ductor_bot.cli.types import ExitAfterAnswer
+
+    svc = _make_service()
+    flag = ExitAfterAnswer(1, "answer")
+    response = CLIResponse(
+        result="diagnostic",
+        returncode=1,
+        is_error=True,
+        timed_out=clear == "timeout",
+        stale_killed=clear == "stale",
+        exit_after_answer=flag,
+    )
+
+    async def fake_stream(*_args: Any, **_kwargs: Any) -> AsyncGenerator[StreamEvent, None]:
+        yield ResultEvent(type="result", result="earlier", exit_after_answer=ExitAfterAnswer(2, "earlier"))
+        yield ResultEvent(
+            type="result",
+            result="__TIMEOUT__" if clear == "timeout" else "diagnostic",
+            returncode=1,
+            is_error=True,
+            stale_killed=clear == "stale",
+            exit_after_answer=flag,
+        )
+
+    mock_cli = MagicMock()
+    mock_cli.send = AsyncMock(return_value=response)
+    mock_cli.send_streaming = (
+        MagicMock(side_effect=RuntimeError("Stream broken")) if path == "fallback" else fake_stream
+    )
+    with (
+        patch("ductor_bot.cli.service.create_cli", return_value=mock_cli),
+        patch.object(svc._process_registry, "pop_stale_killed", return_value=clear == "registry"),
+    ):
+        request = AgentRequest(prompt="hello", chat_id=1)
+        result = (
+            await svc.execute(request) if path == "execute" else await svc.execute_streaming(request)
+        )
+    assert result.exit_after_answer == (flag if clear == "none" else None)
+    assert result.stream_fallback is (path == "fallback")
+    assert result.timed_out is (clear == "timeout")

@@ -29,14 +29,20 @@ from ductor_bot.cli.base import (
     format_cli_cmd,
     write_private_temp_file,
 )
-from ductor_bot.cli.executor import SubprocessSpec, run_oneshot_subprocess, run_streaming_subprocess
+from ductor_bot.cli.executor import (
+    SubprocessResult,
+    SubprocessSpec,
+    _default_post_handler,
+    run_oneshot_subprocess,
+    run_streaming_subprocess,
+)
 from ductor_bot.cli.grok_events import parse_grok_json, parse_grok_stream_line
 from ductor_bot.cli.stream_events import (
     AssistantTextDelta,
     ResultEvent,
     StreamEvent,
 )
-from ductor_bot.cli.types import CLIResponse
+from ductor_bot.cli.types import CLIResponse, make_exit_after_answer
 
 if TYPE_CHECKING:
     from ductor_bot.cli.timeout_controller import TimeoutController
@@ -179,6 +185,14 @@ class GrokCLI(BaseCLI):
 
             accumulated: list[str] = []
             saw_result = False
+            answer: str | None = None
+            exit_code: int | None = None
+
+            async def post_handler(result: SubprocessResult) -> AsyncGenerator[StreamEvent, None]:
+                nonlocal exit_code
+                exit_code = None if result.stale_killed else result.process.returncode
+                async for event in _default_post_handler(result):
+                    yield event
 
             stream = run_streaming_subprocess(
                 config=self._config,
@@ -191,6 +205,7 @@ class GrokCLI(BaseCLI):
                 ),
                 line_handler=_grok_line_handler,
                 provider_label="Grok Build",
+                post_handler=post_handler,
             )
             async with contextlib.aclosing(stream):
                 async for event in stream:
@@ -202,6 +217,16 @@ class GrokCLI(BaseCLI):
                         # Grok end events often omit the full text; fill from deltas.
                         if not event.result and accumulated:
                             out = event.model_copy(update={"result": "".join(accumulated)})
+                        if event.returncode is not None:
+                            out = out.model_copy(
+                                update={
+                                    "exit_after_answer": make_exit_after_answer(exit_code, answer)
+                                }
+                            )
+                        else:
+                            answer = (
+                                None if event.is_error else (event.result or "".join(accumulated))
+                            )
                     yield out
 
             if not saw_result and accumulated:
@@ -247,6 +272,14 @@ def _parse_response(
 
     # Prefer last JSON object if the CLI printed trailing noise.
     text, session_id, num_turns, is_error = _parse_best_json(raw)
+    answer = None
+    if not is_error:
+        with contextlib.suppress(json.JSONDecodeError):
+            candidate = json.loads(_select_json_candidate(raw))
+            if isinstance(candidate, dict) and any(
+                candidate.get(key) is not None for key in ("text", "result", "content")
+            ):
+                answer = text
     if returncode not in (None, 0):
         is_error = True
 
@@ -257,6 +290,7 @@ def _parse_response(
         returncode=returncode,
         stderr=stderr_text,
         num_turns=num_turns,
+        exit_after_answer=make_exit_after_answer(returncode, answer),
     )
 
     if response.is_error:
@@ -285,6 +319,11 @@ def _parse_best_json(
     is not JSON (NDJSON leaked into json mode, trailing noise), hand the last
     valid JSON line to the parser instead of surfacing raw JSON to the user.
     """
+    return parse_grok_json(_select_json_candidate(raw))
+
+
+def _select_json_candidate(raw: str) -> str:
+    """Choose the whole JSON value or last valid JSON line."""
     try:
         json.loads(raw.strip())
     except json.JSONDecodeError:
@@ -296,5 +335,5 @@ def _parse_best_json(
                 json.loads(candidate)
             except json.JSONDecodeError:
                 continue
-            return parse_grok_json(candidate)
-    return parse_grok_json(raw)
+            return candidate
+    return raw

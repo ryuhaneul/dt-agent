@@ -19,6 +19,7 @@ from ductor_bot.cli.base import (
 )
 from ductor_bot.cli.codex_events import (
     CodexThinkingFilter,
+    codex_turn_completed,
     parse_codex_jsonl,
     parse_codex_stream_event,
 )
@@ -34,7 +35,7 @@ from ductor_bot.cli.stream_events import (
     StreamEvent,
     SystemInitEvent,
 )
-from ductor_bot.cli.types import CLIResponse
+from ductor_bot.cli.types import CLIResponse, make_exit_after_answer
 
 if TYPE_CHECKING:
     from ductor_bot.cli.timeout_controller import TimeoutController
@@ -215,8 +216,10 @@ class CodexCLI(BaseCLI):
 
         state = _StreamState()
         thinking_filter = CodexThinkingFilter()
+        stdout_lines: list[str] = []
 
         async def line_handler(line: str) -> AsyncGenerator[StreamEvent, None]:
+            stdout_lines.append(line)
             if not line:
                 return
             for raw_event in parse_codex_stream_event(line):
@@ -233,6 +236,8 @@ class CodexCLI(BaseCLI):
                 state.accumulated_text,
                 state.thread_id,
                 state.last_error_message,
+                stdout_lines=stdout_lines,
+                private_output=self._config.private_task_question,
             )
 
         stream = run_streaming_subprocess(
@@ -300,6 +305,9 @@ class CodexCLI(BaseCLI):
             is_error=is_error or not result_text,
             returncode=returncode,
             stderr=stderr_text,
+            exit_after_answer=make_exit_after_answer(
+                returncode, result_text if result_text and codex_turn_completed(raw) else None
+            ),
         )
 
         if response.is_error:
@@ -316,11 +324,14 @@ class CodexCLI(BaseCLI):
         return response
 
 
-def _codex_final_result(
+def _codex_final_result(  # noqa: PLR0913 -- retain existing result arguments and parse context
     result: SubprocessResult,
     accumulated_text: list[str],
     thread_id: str | None,
     last_error_message: str | None = None,
+    *,
+    stdout_lines: list[str] | None = None,
+    private_output: bool = False,
 ) -> ResultEvent:
     """Build the final ResultEvent after the stream loop completes.
 
@@ -346,11 +357,19 @@ def _codex_final_result(
             result.process.returncode,
             error_detail[:300],
         )
+        answer = None
+        if stdout_lines is not None:
+            # Keep the additional parse isolated from the existing stream result.
+            with contextlib.suppress(Exception):
+                raw = "\n".join(stdout_lines)
+                if codex_turn_completed(raw):
+                    answer = parse_codex_jsonl(raw, private_output=private_output)[0] or None
         return ResultEvent(
             type="result",
             result=error_detail[:500],
             is_error=True,
             returncode=result.process.returncode,
+            exit_after_answer=make_exit_after_answer(result.process.returncode, answer),
         )
 
     return ResultEvent(

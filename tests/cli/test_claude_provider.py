@@ -2770,3 +2770,107 @@ async def test_model_cooldown_uses_same_key_to_record_and_select(
     await run(model)
     await run("model-b")
     assert [Path(call["auth"]).name for call in _read_slot_calls(calls)] == ["claude-b", "claude-a"]
+
+
+@pytest.mark.parametrize("path", ["no-slot", "probe", "rotation"])
+@pytest.mark.parametrize(
+    ("results", "code", "answer"),
+    [
+        ([{"result": "final"}], 1, "final"),
+        ([{"result": ""}], 1, "body"),
+        ([{"result": "first"}, {"result": "last"}], 1, "last"),
+        ([{"result": "first"}, {"result": "error", "is_error": True}], 1, None),
+        ([], 1, None),
+        ([{"result": "final"}], 0, None),
+        ([{"result": "final"}], -9, None),
+        ([{"result": "final"}], True, None),
+    ],
+)
+async def test_streaming_exit_after_answer(monkeypatch, tmp_path, path, results, code, answer):
+    from ductor_bot.cli.types import ExitAfterAnswer
+
+    accounts = [] if path == "no-slot" else ["claude-a"]
+    cli = _make_cli(
+        monkeypatch, ductor_home=tmp_path, working_dir=str(tmp_path), claude_accounts=accounts
+    )
+    if path == "probe":
+        assert cli._registry is not None
+        cli._registry.save(SlotSnapshot(cooldowns={"claude-a": 9999999999}))
+    records = [
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "body"}]}},
+        *[{"type": "result", **result} for result in results],
+    ]
+    proc = _fake_streaming_process(
+        [json.dumps(record).encode() + b"\n" for record in records],
+        stderr=b"diagnostic",
+        returncode=code,
+    )
+    with patch(_EXEC_PATH, return_value=proc) as execute:
+        events = await _collect_stream(cli)
+    execute.assert_called_once()
+    expected = [AssistantTextDelta(type="assistant", text="body")]
+    finals = [ResultEvent(type="result", **result) for result in results]
+    if path == "no-slot":
+        expected.extend(finals)
+    elif finals:
+        expected.append(finals[0])
+    if code != 0 and (path == "no-slot" or not finals):
+        expected.append(
+            ResultEvent(type="result", result="diagnostic", is_error=True, returncode=code)
+        )
+    assert [event.model_dump(exclude={"exit_after_answer"}) for event in events] == [
+        event.model_dump(exclude={"exit_after_answer"}) for event in expected
+    ]
+    values = [event.exit_after_answer for event in events if isinstance(event, ResultEvent)]
+    wanted = [None] * len(values)
+    if answer is not None:
+        wanted[-1] = ExitAfterAnswer(code, answer)
+    assert values == wanted
+
+
+@pytest.mark.parametrize("path", ["oneshot", "no-slot", "probe", "rotation"])
+@pytest.mark.parametrize("stale", [False, True])
+async def test_claude_stale_exit_after_answer(monkeypatch, tmp_path, path, stale):
+    from ductor_bot.cli.types import ExitAfterAnswer
+
+    reg = ProcessRegistry()
+    cli = _make_cli(
+        monkeypatch,
+        ductor_home=tmp_path,
+        working_dir=str(tmp_path),
+        claude_accounts=["claude-a"] if path in ("probe", "rotation") else [],
+        process_registry=reg,
+    )
+    if path == "probe":
+        assert cli._registry is not None
+        cli._registry.save(SlotSnapshot(cooldowns={"claude-a": 9999999999}))
+    raw = json.dumps({"type": "result", "result": "answer", "session_id": "session"}).encode()
+    proc = (
+        _fake_process(stdout=raw, stderr=b"diagnostic", returncode=1)
+        if path == "oneshot"
+        else _fake_streaming_process([raw + b"\n"], stderr=b"diagnostic", returncode=1)
+    )
+    proc.returncode = None
+    register = reg.register
+
+    def mark(*args, **kwargs):
+        tracked = register(*args, **kwargs)
+        tracked.stale_killed = stale
+        proc.returncode = 1
+        return tracked
+
+    flag = None if stale else ExitAfterAnswer(1, "answer")
+    with patch.object(reg, "register", side_effect=mark), patch(_EXEC_PATH, return_value=proc):
+        if path == "oneshot":
+            response = await cli.send("hello")
+            assert (response.result, response.is_error, response.returncode) == ("answer", False, 1)
+            assert response.stale_killed is stale
+            assert response.exit_after_answer == flag
+        else:
+            events = await _collect_stream(cli)
+            expected = [ResultEvent(type="result", result="answer", session_id="session", stale_killed=stale)]
+            if path == "no-slot":
+                expected.append(ResultEvent(type="result", result="diagnostic", is_error=True,
+                                            returncode=1, stale_killed=stale))
+            expected[-1] = expected[-1].model_copy(update={"exit_after_answer": flag})
+            assert events == expected

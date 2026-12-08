@@ -7,13 +7,12 @@ import json
 import os
 from collections.abc import Awaitable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from ductor_bot.cli.base import CLIConfig
+import pytest
 
-if TYPE_CHECKING:
-    import pytest
+from ductor_bot.cli.base import CLIConfig
 from ductor_bot.cli.gemini_provider import GeminiCLI, _log_cmd, _parse_response
 from ductor_bot.cli.process_registry import ProcessRegistry
 from ductor_bot.cli.stream_events import (
@@ -560,3 +559,131 @@ class TestRegisteredLimit:
             _ = [event async for event in cli.send_streaming("hi", timeout_seconds=1800.0)]
 
         assert limits == [1800.0]
+
+
+def test_gemini_exit_after_answer_parser() -> None:
+    from ductor_bot.cli.types import ExitAfterAnswer
+
+    for answer in ("", "x" * 2500):
+        raw = json.dumps({"response": answer}).encode()
+        response = _parse_response(raw, b"", 1)
+        assert response.exit_after_answer == ExitAfterAnswer(1, answer)
+        assert response.result == (answer or raw.decode())
+        for code in (0, -9, None, True):
+            assert _parse_response(raw, b"", code).exit_after_answer is None
+    for raw in (b"", b"broken", b"[]", b'{"is_error":true}', b'{"status":"error"}'):
+        assert _parse_response(raw, b"", 1).exit_after_answer is None
+
+
+@pytest.mark.parametrize(
+    ("payload", "legacy_result", "answer"),
+    [
+        ({"error": {"message": "session not found"}}, None, None),
+        ({}, None, None),
+        ({"stats": {}}, None, None),
+        ({"response": None}, None, None),
+        ({"response": "x", "error": {"message": "m"}}, "x", None),
+        ({"response": ""}, None, ""),
+        ({"output": "x"}, "x", "x"),
+    ],
+)
+def test_gemini_exit_after_answer_requires_answer_key(payload, legacy_result, answer) -> None:
+    from ductor_bot.cli.types import ExitAfterAnswer
+
+    raw = json.dumps(payload)
+    response = _parse_response(raw.encode(), b"", 1)
+    assert response.result == (raw if legacy_result is None else legacy_result)
+    assert response.is_error is True
+    assert response.exit_after_answer == (ExitAfterAnswer(1, answer) if answer is not None else None)
+
+
+@pytest.mark.parametrize("mode", ["positive", "zero", "signal", "bool", "error", "timeout", "abort", "cleanup"])
+async def test_gemini_stream_exit_after_answer(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    from ductor_bot.cli.types import ExitAfterAnswer
+
+    reg = ProcessRegistry()
+    cli = _make_cli(monkeypatch, process_registry=reg, chat_id=99)
+    lines = [
+        json.dumps({"type": "message", "role": "model", "content": "body"}),
+        json.dumps({"type": "result", "session_id": "session", "stats": {"duration_ms": 12}}),
+    ]
+    if mode == "error":
+        lines.append(json.dumps({"type": "error", "message": "boom"}))
+    code = {"zero": 0, "signal": -9, "bool": True}.get(mode, 1)
+    proc = _make_streaming_process(lines, returncode=code)
+    if mode == "cleanup":
+        proc.returncode = None
+
+        async def finish() -> None:
+            proc.returncode = -9
+
+        proc.wait.side_effect = finish
+    if mode == "timeout":
+        proc.stdout.readline.side_effect = [
+            *(line.encode() + b"\n" for line in lines), TimeoutError
+        ]
+    with (
+        patch("ductor_bot.cli.gemini_provider.asyncio.create_subprocess_exec", return_value=proc),
+        patch("ductor_bot.cli.gemini_provider.force_kill_process_tree") as kill,
+    ):
+        events = []
+        async for event in cli.send_streaming("Hi"):
+            events.append(event)
+            if mode == "abort" and isinstance(event, ResultEvent):
+                reg._aborted.add(99)
+    if mode == "cleanup":
+        kill.assert_called_once()
+    expected = [
+        AssistantTextDelta(type="assistant", text="body"),
+        ResultEvent(type="result", session_id="session", duration_ms=12),
+    ]
+    if mode == "positive":
+        expected.append(expected[-1].model_copy(update={"exit_after_answer": ExitAfterAnswer(1, "body")}))
+    elif mode == "error":
+        expected.append(ResultEvent(type="result", result="boom", is_error=True, session_id="session"))
+    elif mode == "timeout":
+        expected.append(ResultEvent(type="result", result="Timeout", is_error=True, session_id="session"))
+    assert events == expected
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("stale", [False, True])
+async def test_gemini_stale_exit_after_answer(monkeypatch, streaming, stale):
+    from ductor_bot.cli.types import ExitAfterAnswer
+
+    reg = ProcessRegistry()
+    cli = _make_cli(monkeypatch, process_registry=reg)
+    proc = (
+        _make_streaming_process(
+            [json.dumps({"type": "result", "result": "answer", "session_id": "session"})],
+            returncode=1,
+        )
+        if streaming
+        else _make_process_mock(stdout=b'{"response":"answer","session_id":"session"}', returncode=1)
+    )
+    proc.returncode = None
+    register = reg.register
+
+    def mark(*args, **kwargs):
+        tracked = register(*args, **kwargs)
+        tracked.stale_killed = stale
+        proc.returncode = 1
+        return tracked
+
+    flag = None if stale else ExitAfterAnswer(1, "answer")
+    with (
+        patch.object(reg, "register", side_effect=mark),
+        patch("ductor_bot.cli.gemini_provider.asyncio.create_subprocess_exec", return_value=proc),
+    ):
+        if streaming:
+            events = [event async for event in cli.send_streaming("hello")]
+            expected = [ResultEvent(type="result", result="answer", session_id="session")]
+            if not stale:
+                expected.append(expected[0].model_copy(update={"exit_after_answer": flag}))
+            assert events == expected
+        else:
+            response = await cli.send("hello")
+            assert (response.result, response.is_error, response.returncode) == ("answer", True, 1)
+            assert response.session_id == "session"
+            assert response.stale_killed is False
+            assert response.exit_after_answer == flag

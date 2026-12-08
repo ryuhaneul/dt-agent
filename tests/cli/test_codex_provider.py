@@ -1435,3 +1435,175 @@ class TestProtocolDetectionDoesNotNeedFigures:
         )
         final = await self._stream(monkeypatch, raw, 1)
         assert (final.is_error, final.result) == (True, "boom")
+
+
+def test_codex_exit_after_answer_parser() -> None:
+    from ductor_bot.cli.types import ExitAfterAnswer
+
+    raw = _jsonl(
+        {"type": "item.completed", "item": {"type": "agent_message", "text": "answer"}},
+        {"type": "turn.completed"},
+    )
+    assert CodexCLI._parse_output(raw.encode(), b"", 1).exit_after_answer == ExitAfterAnswer(
+        1, "answer"
+    )
+    for code in (0, -9, None, True):
+        assert CodexCLI._parse_output(raw.encode(), b"", code).exit_after_answer is None
+    for output in ("", "broken", _jsonl({"type": "turn.failed", "error": {"message": "boom"}})):
+        assert CodexCLI._parse_output(output.encode(), b"", 1).exit_after_answer is None
+
+
+@pytest.mark.parametrize(
+    ("records", "expected_result"),
+    [
+        (["first", "done"], "first"),
+        (["first", "start", "fail"], "boom"),
+        (["first", "start", "complete", "second", "done"], "first\nsecond"),
+        (["start", "second", "complete", "done"], "second"),
+        (["x" * 700, "done"], "x" * 500),
+    ],
+)
+async def test_codex_stream_exit_after_answer_matches_parser(
+    monkeypatch: pytest.MonkeyPatch, records: list[str], expected_result: str
+) -> None:
+    from ductor_bot.cli.codex_events import parse_codex_jsonl
+    from ductor_bot.cli.types import ExitAfterAnswer
+
+    special = {
+        "start": {"type": "item.started", "item": {"type": "command_execution", "id": "tool"}},
+        "complete": {"type": "item.completed", "item": {"type": "command_execution", "id": "tool"}},
+        "fail": {"type": "turn.failed", "error": {"message": "boom"}},
+        "done": {"type": "turn.completed"},
+    }
+    raw = _jsonl(*[
+        special.get(text, {"type": "item.completed", "item": {"type": "agent_message", "text": text}})
+        for text in records
+    ])
+    answer = parse_codex_jsonl(raw)[0]
+    final = await TestProtocolDetectionDoesNotNeedFigures()._stream(monkeypatch, raw, 1)
+    assert final.model_dump(exclude={"exit_after_answer"}) == ResultEvent(
+        type="result", result=expected_result, is_error=True, returncode=1
+    ).model_dump(exclude={"exit_after_answer"})
+    assert final.exit_after_answer == (ExitAfterAnswer(1, answer) if answer else None)
+
+
+@pytest.mark.parametrize("content", [None, [{"type": "text", "text": 123}]])
+async def test_codex_stream_additional_parse_failure_is_isolated(
+    monkeypatch: pytest.MonkeyPatch, content: Any
+) -> None:
+    from ductor_bot.cli.codex_events import parse_codex_jsonl
+
+    raw = _jsonl(
+        {"type": "item.completed", "item": {"type": "agent_message", "text": "answer"}},
+        {"type": "message", "role": "assistant", "content": content},
+        {"type": "turn.completed"},
+    )
+    with pytest.raises(TypeError):
+        parse_codex_jsonl(raw)
+    final = await TestProtocolDetectionDoesNotNeedFigures()._stream(monkeypatch, raw, 1)
+    assert final == ResultEvent(type="result", result="answer", is_error=True, returncode=1)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("stale", [False, True])
+async def test_codex_stale_exit_after_answer(monkeypatch, streaming, stale):
+    from ductor_bot.cli.types import ExitAfterAnswer
+
+    reg = ProcessRegistry()
+    cli = _make_cli(monkeypatch, process_registry=reg)
+    raw = _jsonl(
+        {"type": "item.completed", "item": {"type": "agent_message", "text": "answer"}},
+        {"type": "turn.completed"},
+    )
+    proc = (
+        _make_streaming_process(raw.splitlines(), returncode=1)
+        if streaming
+        else _make_process_mock(stdout=raw.encode(), returncode=1)
+    )
+    proc.returncode = None
+    register = reg.register
+
+    def mark(*args, **kwargs):
+        tracked = register(*args, **kwargs)
+        tracked.stale_killed = stale
+        proc.returncode = 1
+        return tracked
+
+    flag = None if stale else ExitAfterAnswer(1, "answer")
+    with (
+        patch.object(reg, "register", side_effect=mark),
+        patch("ductor_bot.cli.executor.asyncio.create_subprocess_exec", return_value=proc),
+    ):
+        if streaming:
+            events = await _collect_events(cli.send_streaming("hello"))
+            assert events == [
+                AssistantTextDelta(type="assistant", text="answer"),
+                ResultEvent(type="result", stale_killed=stale),
+                ResultEvent(type="result", result="answer", is_error=True, returncode=1,
+                            stale_killed=stale, exit_after_answer=flag),
+            ]
+        else:
+            response = await cli.send("hello")
+            assert (response.result, response.is_error, response.returncode) == ("answer", True, 1)
+            assert response.stale_killed is stale
+            assert response.exit_after_answer == flag
+
+
+@pytest.mark.parametrize(
+    ("raw", "completed"),
+    [
+        ("", False),
+        ("  \nnot JSON\n ", False),
+        ("[]\nnull\n42\n\"turn.completed\"", False),
+        (_jsonl({"type": "turn.completed"}, {"type": "turn.failed"}), False),
+        (_jsonl({"type": "turn.failed"}, {"type": "turn.completed"}), True),
+        (' {"type":"turn.completed"} \ninvalid\n[]\n', True),
+    ],
+)
+def test_codex_turn_completed(raw: str, completed: bool) -> None:
+    from ductor_bot.cli.codex_events import codex_turn_completed
+
+    assert codex_turn_completed(raw) is completed
+
+
+@pytest.mark.parametrize(
+    ("records", "answer", "oneshot_result", "stream_result"),
+    [
+        (["answer", "done"], "answer", "answer", "answer"),
+        (["partial", "fail"], None, "partial", "boom"),
+        (["I will check the file"], None, "I will check the file", "I will check the file"),
+        (["answer", "done", "fail"], None, "answer", "boom"),
+        (["first", "start", "complete", "second", "done"], "second", "second", "first\nsecond"),
+        (["fail"], None, "boom", "boom"),
+    ],
+)
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_codex_exit_after_answer_requires_completed_turn(
+    monkeypatch: pytest.MonkeyPatch,
+    records: list[str],
+    answer: str | None,
+    oneshot_result: str,
+    stream_result: str,
+    streaming: bool,
+) -> None:
+    from ductor_bot.cli.types import ExitAfterAnswer
+
+    special = {
+        "start": {"type": "item.started", "item": {"type": "command_execution", "id": "tool"}},
+        "complete": {"type": "item.completed", "item": {"type": "command_execution", "id": "tool"}},
+        "fail": {"type": "turn.failed", "error": {"message": "boom"}},
+        "done": {"type": "turn.completed"},
+    }
+    raw = _jsonl(*[
+        special.get(text, {"type": "item.completed", "item": {"type": "agent_message", "text": text}})
+        for text in records
+    ])
+    response = (
+        await TestProtocolDetectionDoesNotNeedFigures()._stream(monkeypatch, raw, 1)
+        if streaming
+        else CodexCLI._parse_output(raw.encode(), b"", 1)
+    )
+    assert response.result == (stream_result if streaming else oneshot_result)
+    assert response.is_error is True
+    assert response.returncode == 1
+    assert response.exit_after_answer == (ExitAfterAnswer(1, answer) if answer is not None else None)
