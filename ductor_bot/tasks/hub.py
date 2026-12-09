@@ -997,13 +997,9 @@ class TaskHub:
             # Append TASKMEMORY.md content so the parent gets the full picture.
             # Also include it on cancelled tasks (MED #1): partial work a
             # sub-agent wrote before SIGTERM/SIGKILL must not be silently lost.
-            if status in {"done", "cancelled"}:
+            if status in {"done", "cancelled"} or ea is not None:
                 taskmemory = self._registry.taskmemory_path(entry.task_id)
                 result_text = _append_taskmemory(result_text, taskmemory)
-            elif ea is not None:
-                result_text = _append_taskmemory_keeping_answer(
-                    result_text, self._registry.taskmemory_path(entry.task_id)
-                )
 
             # Append resume hint so the parent agent knows it can follow up
             if (status == "done" or ea is not None) and session_id:
@@ -1229,20 +1225,12 @@ def _question_prompt(entry: TaskEntry, question: str, *, earlier_run: bool = Fal
     )
 
 
-def _append_taskmemory_keeping_answer(result_text: str, taskmemory_path: Path) -> str:
-    """Like ``_append_taskmemory``, but a file that cannot be read leaves *result_text* as it is.
-
-    Used for an answer reported before a non-zero exit: it must reach the parent either way.
-    """
-    try:
-        return _append_taskmemory(result_text, taskmemory_path)
-    except (OSError, ValueError):
-        logger.warning("Could not read TASKMEMORY.md at %s", taskmemory_path)
-        return result_text
-
-
 def _append_taskmemory(result_text: str, taskmemory_path: Path) -> str:
-    """Append TASKMEMORY.md content to the result so the parent gets the full context."""
+    """Append TASKMEMORY.md content to the result so the parent gets the full context.
+
+    A file that cannot be read leaves *result_text* as it is: the result must reach the
+    parent either way.
+    """
     try:
         if not taskmemory_path.is_file():
             return result_text
@@ -1251,6 +1239,9 @@ def _append_taskmemory(result_text: str, taskmemory_path: Path) -> str:
             return result_text
     except OSError:
         logger.debug("Could not read TASKMEMORY.md at %s", taskmemory_path)
+        return result_text
+    except ValueError:
+        logger.warning("Could not read TASKMEMORY.md at %s", taskmemory_path)
         return result_text
 
     if len(content) > _TASKMEMORY_MAX_LEN:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -329,6 +330,107 @@ class TestRunAndDeliver:
         assert entry.status == "failed"
         assert entry.error == "CLI exited with code 1 after reporting a result"
         assert entry.result_preview == "Final answer"
+        await hub.shutdown()
+
+    async def test_delivers_done_result_with_unreadable_taskmemory(
+        self, registry: TaskRegistry, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        cli = _make_cli_service()
+        cli.execute.return_value = AgentResponse(result="Final answer", session_id="sess-1")
+        delivered: list[TaskResult] = []
+        handler = AsyncMock(side_effect=delivered.append)
+        hub = TaskHub(
+            registry, MagicMock(workspace=tmp_path), cli_service=cli, config=_make_config()
+        )
+        hub.set_result_handler("main", handler)
+
+        with caplog.at_level(logging.WARNING, logger="ductor_bot.tasks.hub"):
+            task_id = hub.submit(_submit())
+            memory = registry.taskmemory_path(task_id)
+            memory.parent.mkdir(parents=True, exist_ok=True)
+            memory.write_bytes(b"\xff")
+            await asyncio.sleep(0.1)
+
+        handler.assert_awaited_once()
+        assert len(delivered) == 1
+        result = delivered[0]
+        assert result.status == "done"
+        assert result.error == ""
+        assert result.result_text == (
+            "Final answer\n\n---\nTo continue this task's conversation, use:\n"
+            f'python3 tools/task_tools/resume_task.py {task_id} "your follow-up"'
+        )
+        entry = registry.get(task_id)
+        assert entry is not None
+        assert entry.status == "done"
+        assert entry.result_preview == "Final answer"
+        assert (
+            sum("Could not read TASKMEMORY.md" in record.getMessage() for record in caplog.records)
+            == 1
+        )
+        await hub.shutdown()
+
+    async def test_delivers_exit_code_cancel_with_unreadable_taskmemory(
+        self, registry: TaskRegistry, tmp_path: Path
+    ) -> None:
+        cli = _make_cli_service()
+        cli.execute.return_value = AgentResponse(result="partial", is_error=True, returncode=143)
+        delivered: list[TaskResult] = []
+        handler = AsyncMock(side_effect=delivered.append)
+        hub = TaskHub(
+            registry, MagicMock(workspace=tmp_path), cli_service=cli, config=_make_config()
+        )
+        hub.set_result_handler("main", handler)
+
+        task_id = hub.submit(_submit())
+        memory = registry.taskmemory_path(task_id)
+        memory.parent.mkdir(parents=True, exist_ok=True)
+        memory.write_bytes(b"\xff")
+        await asyncio.sleep(0.1)
+
+        handler.assert_awaited_once()
+        assert len(delivered) == 1
+        result = delivered[0]
+        assert result.status == "cancelled"
+        assert result.result_text == "partial"
+        entry = registry.get(task_id)
+        assert entry is not None
+        assert entry.status == "cancelled"
+        await hub.shutdown()
+
+    async def test_cancel_notifies_with_unreadable_taskmemory(
+        self, registry: TaskRegistry, tmp_path: Path
+    ) -> None:
+        started = asyncio.Event()
+
+        async def _hang(_: object) -> None:
+            memory = registry.taskmemory_path(task_id)
+            memory.parent.mkdir(parents=True, exist_ok=True)
+            memory.write_bytes(b"\xff")
+            started.set()
+            await asyncio.Event().wait()
+
+        cli = _make_cli_service()
+        cli.execute = AsyncMock(side_effect=_hang)
+        delivered: list[TaskResult] = []
+        handler = AsyncMock(side_effect=delivered.append)
+        hub = TaskHub(
+            registry, MagicMock(workspace=tmp_path), cli_service=cli, config=_make_config()
+        )
+        hub.set_result_handler("main", handler)
+
+        task_id = hub.submit(_submit())
+        await started.wait()
+        assert await hub.cancel(task_id) is True
+
+        handler.assert_awaited_once()
+        assert len(delivered) == 1
+        result = delivered[0]
+        assert result.status == "cancelled"
+        assert result.result_text == ""
+        entry = registry.get(task_id)
+        assert entry is not None
+        assert entry.status == "cancelled"
         await hub.shutdown()
 
     @pytest.mark.parametrize(
