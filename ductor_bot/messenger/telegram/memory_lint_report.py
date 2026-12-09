@@ -111,26 +111,38 @@ class MemoryLintReporter:
         async with bot.lock_pool.get(key.lock_key):
             await self._apply_target(key)
             result = await bot._orch.handle_message(key, prompt, counts_as_activity=False)
-        if not result.text:
-            return
-        if await self._deliver(chat_id, topic_id, prompt, result.text):
-            return
-        if topic_id is None:
-            return
-        # The stored topic may have been deleted: create a fresh one and deliver there once.
-        logger.info("Memory lint: delivery to topic %s failed; re-creating it", topic_id)
-        self._remember_topic(chat_id, None)
-        fresh = await self._create_topic(chat_id)
-        if fresh is not None:
-            dst = SessionKey(chat_id=chat_id, topic_id=fresh)
-            # The new topic's first user turn waits until the report session has moved there.
-            async with bot.lock_pool.get(dst.lock_key):
-                if await self._deliver(chat_id, fresh, prompt, result.text):
-                    await self._move_session(key, dst)
-                    return
-        # No topic works: hand the already generated answer to the plain DM once.
-        logger.warning("Memory lint: topic delivery failed; sending the report to the plain DM")
-        await self._deliver(chat_id, None, prompt, result.text)
+        notice_topic_id = topic_id
+        try:
+            if not result.text:
+                return
+            if await self._deliver(chat_id, topic_id, prompt, result.text):
+                return
+            if topic_id is None:
+                return
+            # The stored topic may have been deleted: create a fresh one and deliver there once.
+            logger.info("Memory lint: delivery to topic %s failed; re-creating it", topic_id)
+            self._remember_topic(chat_id, None)
+            fresh = await self._create_topic(chat_id)
+            if fresh is not None:
+                dst = SessionKey(chat_id=chat_id, topic_id=fresh)
+                # The new topic's first user turn waits until the report session has moved there.
+                async with bot.lock_pool.get(dst.lock_key):
+                    notice_topic_id = fresh
+                    if await self._deliver(chat_id, fresh, prompt, result.text):
+                        await self._move_session(key, dst)
+                        return
+            # No topic works: hand the already generated answer to the plain DM once.
+            logger.warning("Memory lint: topic delivery failed; sending the report to the plain DM")
+            notice_topic_id = None
+            await self._deliver(chat_id, None, prompt, result.text)
+        finally:
+            if result.exit_notice:
+                await bot._telegram_transport.send_exit_notice(
+                    chat_id,
+                    result.exit_notice,
+                    topic_id=notice_topic_id,
+                    history_id=result._exit_notice_entry_id,
+                )
 
     async def _move_session(self, src: SessionKey, dst: SessionKey) -> None:
         """Let the report session continue in the re-created topic (never fails the report)."""

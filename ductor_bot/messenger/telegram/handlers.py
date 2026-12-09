@@ -13,7 +13,7 @@ from ductor_bot.messenger.telegram.callbacks import (
     button_grid_to_markup,
     recorded_keyboard_observer,
 )
-from ductor_bot.messenger.telegram.sender import SendRichOpts, send_rich
+from ductor_bot.messenger.telegram.sender import SendRichOpts, send_exit_notice, send_rich
 from ductor_bot.messenger.telegram.topic import (
     TopicNameCache,
     get_session_key,
@@ -252,24 +252,27 @@ async def handle_command(orchestrator: Orchestrator, bot: Bot, message: Message)
     logger.info("Command dispatched cmd=%s", message.text.strip()[:40])
     async with TypingContext(bot, chat_id, thread_id=thread_id):
         result = await orchestrator.handle_message(key, message.text.strip())
-    markup = button_grid_to_markup(result.buttons) if result.buttons else None
-    await send_rich(
-        bot,
-        chat_id,
-        result.text,
-        await command_reply_options(
-            orchestrator,
+    try:
+        markup = button_grid_to_markup(result.buttons) if result.buttons else None
+        await send_rich(
             bot,
-            SessionKey.telegram(chat_id, get_thread_id(message)),
+            chat_id,
             result.text,
-            SendRichOpts(
-                reply_to_message_id=message.message_id,
-                reply_markup=markup,
-                thread_id=thread_id,
+            await command_reply_options(
+                orchestrator,
+                bot,
+                SessionKey.telegram(chat_id, get_thread_id(message)),
+                result.text,
+                SendRichOpts(
+                    reply_to_message_id=message.message_id,
+                    reply_markup=markup,
+                    thread_id=thread_id,
+                ),
+                entry_id=getattr(result, "_chat_log_entry_id", None),
             ),
-            entry_id=getattr(result, "_chat_log_entry_id", None),
-        ),
-    )
+        )
+    finally:
+        await send_exit_notice(bot, chat_id, result.exit_notice, thread_id=thread_id)
 
 
 async def handle_new_session(

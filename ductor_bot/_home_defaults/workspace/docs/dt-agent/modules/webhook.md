@@ -96,6 +96,8 @@ When `webhooks.enabled=true`:
 - bot wake handler acquires per-chat lock and routes through normal orchestrator message flow
 - result status is `success` only if at least one non-empty response is produced
 
+When the wake turn carries an exit notice, it is delivered to the chat as a separate message after the result. The hook's recorded status is unchanged.
+
 Current transport limitation:
 
 - `wake` is currently wired by Telegram startup

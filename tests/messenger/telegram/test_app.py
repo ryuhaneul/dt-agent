@@ -1135,6 +1135,7 @@ class TestWebhookWake:
 
         tg_bot, _ = _make_tg_bot()
         orch = _make_orchestrator(handle_message_text="Webhook reply")
+        orch.handle_message.return_value.exit_notice = ""
         tg_bot._orchestrator = orch
 
         with patch.object(_tgt, "send_rich", new_callable=AsyncMock) as mock_send:

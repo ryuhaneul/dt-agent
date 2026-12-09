@@ -615,3 +615,25 @@ async def test_stop_preserves_ack_and_clears_inflight() -> None:
     assert key.storage_key in _acked_keys(obs)
     assert obs._generation == {}
     assert obs._inflight == set()
+
+
+async def test_alert_exit_notice_callback_and_state() -> None:
+    notice = (
+        "_The CLI exited with code 7 after this answer. The request was not run again; "
+        "part of the work may be unfinished._"
+    )
+    states = []
+    for exit_notice in ("", notice):
+        obs = HeartbeatObserver(_make_config())
+        obs.set_heartbeat_handler(AsyncMock(return_value=HeartbeatOutcome(
+            HeartbeatStatus.ALERT, "Alert", exit_notice=exit_notice
+        )))
+        callback = AsyncMock()
+        obs.set_result_handler(callback)
+        await obs._run_for_chat(-1001, topic_id=7)
+        if exit_notice:
+            callback.assert_awaited_once_with(-1001, "Alert", 7, "tg", exit_notice=notice)
+        else:
+            callback.assert_awaited_once_with(-1001, "Alert", 7, "tg")
+        states.append(obs._state)
+    assert states[0] == states[1]

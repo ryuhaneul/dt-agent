@@ -4,6 +4,7 @@
 # -- Gerenciamento de sessão ---------------------------------------------------
 
 [session]
+exit_after_answer = "_A CLI encerrou com o código {code} após esta resposta. A solicitação não foi executada novamente; parte do trabalho pode estar incompleta._"
 error_header = "**Erro de Sessão**"
 error_body = """\
 [{model}] Algo deu errado.

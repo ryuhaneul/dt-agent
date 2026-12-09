@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from ductor_bot.heartbeat.models import HeartbeatOutcome, HeartbeatStatus
 from ductor_bot.i18n import t
@@ -28,8 +28,19 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Callback signature: (chat_id, alert_text, topic_id, transport)
-HeartbeatResultCallback = Callable[[int, str, int | None, str], Awaitable[None]]
+
+class HeartbeatResultCallback(Protocol):
+    def __call__(
+        self,
+        chat_id: int,
+        text: str,
+        topic_id: int | None,
+        transport: str,
+        /,
+        *,
+        exit_notice: str = "",
+    ) -> Awaitable[None]: ...
+
 
 # Handler signature: (chat_id, topic_id, prompt_override, ack_token_override, transport)
 HeartbeatHandler = Callable[
@@ -782,13 +793,20 @@ class HeartbeatObserver(BaseObserver):
             self._marker_str(marker),
         )
 
-    async def _deliver_result(self, key: SessionKey, source: str, text: str) -> bool:
+    async def _deliver_result(
+        self, key: SessionKey, source: str, text: str, exit_notice: str = ""
+    ) -> bool:
         if self._on_result is None:
             return False
         if self._requires_allowlist(key, source) and not self._is_allowed_auto(key):
             self._note(key, "not_allowed")
             return False
-        await self._on_result(key.chat_id, text, key.topic_id, key.transport)
+        if exit_notice:
+            await self._on_result(
+                key.chat_id, text, key.topic_id, key.transport, exit_notice=exit_notice
+            )
+        else:
+            await self._on_result(key.chat_id, text, key.topic_id, key.transport)
         return True
 
     async def _notify_quarantine(self, key: SessionKey, source: str, state: _KeyState) -> None:
@@ -847,7 +865,7 @@ class HeartbeatObserver(BaseObserver):
             return
 
         if outcome.status is HeartbeatStatus.ALERT:
-            await self._deliver_result(key, source, outcome.text)
+            await self._deliver_result(key, source, outcome.text, exit_notice=outcome.exit_notice)
             return
 
         if outcome.status is not HeartbeatStatus.FAILED or not same_generation:

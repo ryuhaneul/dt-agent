@@ -91,6 +91,7 @@ Server streaming events:
 - `tool_activity`
 - `system_status`
 - final `result` (`text`, `stream_fallback`, optional `files`)
+  When the turn carries an exit notice, `text` is the answer followed by a blank line and the notice; delta frames never contain it.
 
 Abort:
 

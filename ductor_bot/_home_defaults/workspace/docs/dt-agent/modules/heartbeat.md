@@ -74,6 +74,7 @@ initialization marker participate in startup reconciliation.
 ## Delivery model
 
 Heartbeat results are wrapped as envelopes and delivered through `MessageBus` -> active transport adapters (`TelegramTransport` / `MatrixTransport`).
+When an alert outcome carries `exit_notice`, the observer passes it to the result handler with the alert. The handler submits the alert and then the notice as a second heartbeat envelope for the same chat and topic. On Telegram, when the alert fell back to the first allowed user, the notice goes to that chat instead, and a notice is never delivered through the fallback itself. A failed notice does not change how the outcome is processed.
 
 No direct `TelegramBot._on_heartbeat_result` callback path exists anymore.
 

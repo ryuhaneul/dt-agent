@@ -97,7 +97,12 @@ from ductor_bot.messenger.telegram.middleware import (
 from ductor_bot.messenger.telegram.polling import PollingDispatcher
 from ductor_bot.messenger.telegram.reply_phase import ReplyPhase
 from ductor_bot.messenger.telegram.secret_input import SecretInput
-from ductor_bot.messenger.telegram.sender import SendRichOpts, report_keyboard, send_rich
+from ductor_bot.messenger.telegram.sender import (
+    SendRichOpts,
+    report_keyboard,
+    send_exit_notice,
+    send_rich,
+)
 from ductor_bot.messenger.telegram.sender import (
     send_files_from_text as _send_files_from_text,
 )
@@ -1934,15 +1939,20 @@ class TelegramBot:
 
                 result = await named_session_flow(self._orch, key, session_name, label)
 
-            if result.text:
-                await send_rich(
-                    self._bot,
-                    key.chat_id,
-                    result.text,
-                    SendRichOpts(
-                        allowed_roots=self.file_roots(self._orch.paths),
-                        thread_id=thread_id,
-                    ),
+            try:
+                if result.text:
+                    await send_rich(
+                        self._bot,
+                        key.chat_id,
+                        result.text,
+                        SendRichOpts(
+                            allowed_roots=self.file_roots(self._orch.paths),
+                            thread_id=thread_id,
+                        ),
+                    )
+            finally:
+                await send_exit_notice(
+                    self._bot, key.chat_id, result.exit_notice, thread_id=thread_id
                 )
 
     async def _handle_file_browser(
@@ -2283,7 +2293,13 @@ class TelegramBot:
         env = from_webhook_wake(chat_id, prompt)
         env.result_text = result.text
         env.lock_mode = LockMode.NONE  # Lock already held above
-        await self._bus.submit(env)
+        try:
+            await self._bus.submit(env)
+        finally:
+            if result.exit_notice:
+                await self._telegram_transport.send_exit_notice(
+                    chat_id, result.exit_notice, history_id=result._exit_notice_entry_id
+                )
         return result.text
 
     async def _sync_commands(self) -> None:

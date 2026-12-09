@@ -362,7 +362,7 @@ async def test_reply_phase_starts_when_the_turn_ends_and_ends_after_the_send() -
 
     async def handle_message(*_args: object) -> object:
         seen["during_turn"] = phase.active
-        return SimpleNamespace(text="reply", model_name=None)
+        return SimpleNamespace(text="reply", model_name=None, exit_notice="")
 
     async def send_rich(*_args: object, **_kwargs: object) -> None:
         seen["during_send"] = phase.active
@@ -391,7 +391,7 @@ async def test_reply_phase_ends_when_the_send_fails() -> None:
     phase = ReplyPhase()
 
     async def handle_message(*_args: object) -> object:
-        return SimpleNamespace(text="reply", model_name=None)
+        return SimpleNamespace(text="reply", model_name=None, exit_notice="")
 
     dispatch = NonStreamingDispatch(
         bot=MagicMock(),

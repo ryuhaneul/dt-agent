@@ -891,6 +891,25 @@ class WebTurns:
                     chat_log_turn.reset(turn_token)
                     chat_log_source.reset(source_token)
                 await self._reply(key, tid, partial, turn, status, session_name=session_name)
+                if (
+                    status == "ok"
+                    and partial
+                    and result.exit_notice
+                    and result._exit_notice_entry_id is not None
+                ):
+                    try:
+                        async with self.runtime.outbox.delivery_lock:
+                            if tid not in self.blocked:
+                                await self.runtime.outbox.enqueue(
+                                    kind="reply_mirror",
+                                    chat_id=key.chat_id,
+                                    topic_id=key.topic_id,
+                                    text=result.exit_notice,
+                                    history_id=result._exit_notice_entry_id,
+                                )
+                        self.runtime.drainer.wake()
+                    except Exception:
+                        logger.warning("Exit notice delivery failed", exc_info=True)
         except asyncio.CancelledError:
             status = "aborted"
             if state.phase == "started":

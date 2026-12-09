@@ -70,7 +70,7 @@ class FakeBot:
     ) -> SimpleNamespace:
         self.activity_flags.append(counts_as_activity)
         self.seen.append(self.session_target(key))  # what the turn would run with
-        return SimpleNamespace(text="Fixed two things.")
+        return SimpleNamespace(text="Fixed two things.", exit_notice="")
 
     async def _create(self, **kwargs: Any) -> SimpleNamespace:
         assert kwargs == {"chat_id": CHAT, "name": t("memory_lint.topic_name")}
@@ -245,7 +245,7 @@ async def test_no_allowed_user_means_no_turn(tmp_path: Path) -> None:
 
 async def test_empty_answer_is_not_delivered(tmp_path: Path) -> None:
     bot = FakeBot(tmp_path, topics=False)
-    bot._orch.handle_message = AsyncMock(return_value=SimpleNamespace(text=""))
+    bot._orch.handle_message = AsyncMock(return_value=SimpleNamespace(text="", exit_notice=""))
     await MemoryLintReporter(bot).report("p")  # type: ignore[arg-type]
     assert bot.submitted == []
 
@@ -479,7 +479,7 @@ async def test_the_lint_turn_does_not_show_the_previous_session_id(tmp_path: Pat
     async def handle(_key: SessionKey, _prompt: str, **_kwargs: Any) -> Any:
         seen.append(ctx_session_id.get(None))
         set_log_context(session_id="lint-session-id")  # what the flow does once it knows it
-        return SimpleNamespace(text="done")
+        return SimpleNamespace(text="done", exit_notice="")
 
     bot._orch.handle_message = AsyncMock(side_effect=handle)
     set_log_context(session_id="previous-sid")

@@ -34,6 +34,7 @@ from ductor_bot.orchestrator.hooks import HookContext, persona_setup_suffix
 from ductor_bot.orchestrator.registry import OrchestratorResult
 from ductor_bot.session import SessionData, SessionKey
 from ductor_bot.text.response_format import (
+    exit_after_answer_notice,
     session_error_text,
     show_cli_error,
     timeout_error_text,
@@ -371,13 +372,33 @@ _INVALID_SESSION_MARKERS = (
 )
 
 
+def _foreground_response(response: AgentResponse) -> AgentResponse:
+    """Treat an error-marked blank answer as an ordinary foreground error."""
+    ea = response.exit_after_answer
+    if response.is_error and ea is not None and not ea.answer.strip():
+        return replace(response, exit_after_answer=None)
+    return response
+
+
+def _shown_response(response: AgentResponse) -> AgentResponse:
+    """Return what to show: the answer kept in ``exit_after_answer`` as a non-error result."""
+    ea = response.exit_after_answer
+    return response if ea is None else replace(response, result=ea.answer, is_error=False)
+
+
+def _exit_notice(response: AgentResponse) -> str:
+    """Return the notice for an answer whose CLI run then exited non-zero ("" otherwise)."""
+    ea = response.exit_after_answer
+    return "" if ea is None else exit_after_answer_notice(ea.code)
+
+
 def _is_invalid_session(response: AgentResponse) -> bool:
     """Return True when the CLI rejected a ``--resume`` session ID.
 
     Happens when sessions created on host are resumed inside Docker
     (or vice-versa) because working directories differ.
     """
-    if not response.is_error:
+    if not response.is_error or response.exit_after_answer is not None:
         return False
     lower = (response.result or "").lower()
     return any(marker in lower for marker in _INVALID_SESSION_MARKERS)
@@ -441,6 +462,7 @@ async def _maybe_recover_session(  # noqa: PLR0913, PLR0917 -- keeps the existin
     If the retry ALSO returns stale-session, emit a clear error and surface
     ``failed_result`` so callers can short-circuit (MED #8 hard cap).
     """
+    response = _foreground_response(response)
     _reg = orch._process_registry
     if (
         _reg.was_aborted(key.chat_id)
@@ -468,6 +490,7 @@ async def _maybe_recover_session(  # noqa: PLR0913, PLR0917 -- keeps the existin
         cbs=cbs or StreamingCallbacks(),
     )
     request, session, response = await _recover_session(orch, key, text, ctx)
+    response = _foreground_response(response)
     failed_result: OrchestratorResult | None = None
     if _is_invalid_session(response):
         logger.error("Session recovery failed on retry for chat_id=%s", key.chat_id)
@@ -633,7 +656,8 @@ async def _finalize_turn(  # noqa: PLR0913
         return OrchestratorResult(text="")
     if response.timed_out:
         return await _handle_timeout(orch, key, session, response, request)
-    if response.is_error:
+    shown = _shown_response(response)
+    if shown.is_error:
         if _is_sigkill(response):
             logger.warning("recovery.sigkill chat=%s action=user-retry", key.chat_id)
             return OrchestratorResult(text=_sigkill_user_msg(), stream_fallback=True)
@@ -649,7 +673,7 @@ async def _finalize_turn(  # noqa: PLR0913
     await _update_session(
         orch,
         session,
-        response,
+        shown,
         counts_as_activity=counts_as_activity,
         turn_started_at=turn_started_at,
         origin_transport=request.transport,
@@ -659,8 +683,9 @@ async def _finalize_turn(  # noqa: PLR0913
     logger.info("%s flow completed", flow_label)
     req_model, _prov = _request_target(orch, request)
     result = _finish_normal(
-        response, session, orch._config.session_age_warning_hours, model_name=req_model
+        shown, session, orch._config.session_age_warning_hours, model_name=req_model
     )
+    result.exit_notice = _exit_notice(response)
     if session_recovered:
         result.text = f"{_session_recovered_msg()}\n\n{result.text}"
     return result
@@ -670,7 +695,7 @@ def _turn_finished(orch: Orchestrator, key: SessionKey, response: AgentResponse)
     """Whether the CLI answered the turn itself (not an error, timeout, stop or kill)."""
     reg = orch._process_registry
     return not (
-        response.is_error
+        (response.is_error and response.exit_after_answer is None)
         or response.timed_out
         or reg.was_aborted(key.chat_id)
         or reg.was_aborted_topic(key.chat_id, key.topic_id)
@@ -1090,7 +1115,9 @@ async def _named_flow_turn(
         ):
             _reg.clear_interrupt(key.chat_id)
             return OrchestratorResult(text="")
-        if response.is_error:
+        response = _foreground_response(response)
+        shown = _shown_response(response)
+        if shown.is_error:
             return OrchestratorResult(
                 text=f"{tag}{t('error.generic', detail=show_cli_error(response.result[:500]))}"
             )
@@ -1098,7 +1125,8 @@ async def _named_flow_turn(
         orch._named_sessions.update_after_response(
             key.chat_id, session_name, response.session_id or ""
         )
-        return OrchestratorResult(text=f"{tag}{response.result}")
+        notice = _exit_notice(response)
+        return OrchestratorResult(text=f"{tag}{shown.result}", exit_notice=notice)
     finally:
         _end_named_turn(orch, turn)
 
@@ -1227,7 +1255,9 @@ async def _named_streaming_turn(  # noqa: PLR0913
         ):
             _reg2.clear_interrupt(key.chat_id)
             return OrchestratorResult(text="")
-        if response.is_error:
+        response = _foreground_response(response)
+        shown = _shown_response(response)
+        if shown.is_error:
             return OrchestratorResult(
                 text=f"{tag}{t('error.generic', detail=show_cli_error(response.result[:500]))}"
             )
@@ -1235,7 +1265,8 @@ async def _named_streaming_turn(  # noqa: PLR0913
         orch._named_sessions.update_after_response(
             key.chat_id, session_name, response.session_id or ""
         )
-        return OrchestratorResult(text=f"{tag}{response.result}")
+        notice = _exit_notice(response)
+        return OrchestratorResult(text=f"{tag}{shown.result}", exit_notice=notice)
     finally:
         _end_named_turn(orch, turn)
 
@@ -1313,20 +1344,23 @@ async def heartbeat_flow(  # noqa: PLR0911
 
     logger.info("Heartbeat CLI key=%s provider=%s", key.storage_key, session.provider)
     response = await orch._cli_service.execute(request)
-    if response.is_error:
+    shown = _shown_response(response)
+    if shown.is_error:
         logger.warning("Heartbeat CLI error result=%s", response.result[:200])
         reason = "invalid_session" if _is_invalid_session(response) else "cli_error"
         return HeartbeatOutcome(
             HeartbeatStatus.FAILED, marker=marker, activity=session.activity_turns, reason=reason
         )
 
-    outcome = _classify_heartbeat_response(response.result, effective_ack)
+    outcome = _classify_heartbeat_response(shown.result, effective_ack)
     outcome = replace(
         outcome,
         marker=marker,
         activity=session.activity_turns,
         reason="no_ack" if outcome.status is HeartbeatStatus.FAILED else "",
     )
+    if response.exit_after_answer is not None and outcome.status is not HeartbeatStatus.ALERT:
+        return replace(outcome, status=HeartbeatStatus.FAILED, text="", reason="exit_after_answer")
     if outcome.status is HeartbeatStatus.ACK:
         logger.info("Heartbeat OK (suppressed)")
         return outcome
@@ -1334,6 +1368,6 @@ async def heartbeat_flow(  # noqa: PLR0911
         logger.warning("Heartbeat returned no valid acknowledgment or alert")
         return outcome
 
-    await _update_session(orch, session, response)
+    await _update_session(orch, session, shown)
     logger.info("Heartbeat alert chars=%d", len(outcome.text))
-    return outcome
+    return replace(outcome, exit_notice=_exit_notice(response))

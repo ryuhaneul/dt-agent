@@ -255,6 +255,7 @@ Copying the whole message uses the original recorded text.
 bus deliveries, including public origin/title metadata. See
 [recording and recovery](chat_log.md) for ordering, chunk splitting and the
 possible duplicate chunk after an interrupted Telegram response.
+A turn with an exit notice shows the notice as a separate bot message. Its Telegram mirror is a separate message after the answer's mirror and is queued only when the answer's mirror is (status `ok`, topic not blocked).
 
 ### Tool activity
 

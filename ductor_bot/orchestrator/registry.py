@@ -26,9 +26,11 @@ class OrchestratorResult(BaseModel):
     """Structured return from handle_message."""
 
     _chat_log_entry_id: str | None = PrivateAttr(default=None)
+    _exit_notice_entry_id: str | None = PrivateAttr(default=None)
 
     text: str
     stream_fallback: bool = False
+    exit_notice: str = ""
     buttons: ButtonGrid | None = None
     model_name: str | None = None
     duration_ms: float | None = None

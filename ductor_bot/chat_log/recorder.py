@@ -151,6 +151,18 @@ class HistoryRecorder:
                     ),
                 )
                 result._chat_log_entry_id = saved.id
+            if result is not None and result.exit_notice:
+                source = self._source(dispatch)
+                saved = await self._history.append(
+                    dispatch.key,
+                    Entry(
+                        role="bot",
+                        source=source,
+                        text=result.exit_notice,
+                        status=status if source == "web" else None,
+                    ),
+                )
+                result._exit_notice_entry_id = saved.id
         finally:
             self._busy(dispatch, busy=False)
 

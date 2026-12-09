@@ -42,7 +42,7 @@ from ductor_bot.workspace.loader import build_appended_files_block
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from ductor_bot.cli.types import AgentResponse
+    from ductor_bot.cli.types import AgentResponse, ExitAfterAnswer
     from ductor_bot.orchestrator.core import Orchestrator
 
 logger = logging.getLogger(__name__)
@@ -130,6 +130,16 @@ def _exit_code_run_reason(response: AgentResponse) -> str:
     )
     if response.result.strip():
         error += f" Output before exit: {response.result}"
+    return error
+
+
+def _exit_after_answer_run_reason(ea: ExitAfterAnswer) -> str:
+    error = (
+        f"The recipient's CLI run exited with code {ea.code} after reporting a result; "
+        "the request may have been partly carried out."
+    )
+    if ea.answer.strip():
+        error += f" Output before exit: {ea.answer}"
     return error
 
 
@@ -765,6 +775,7 @@ async def _interagent_session_turn(  # noqa: PLR0913, PLR0915, PLR0912, C901
     if response and (
         response.timed_out
         or response.stale_killed
+        or response.exit_after_answer is not None
         or _exit_code_failed(response)
         or response.is_error
     ):
@@ -775,6 +786,8 @@ async def _interagent_session_turn(  # noqa: PLR0913, PLR0915, PLR0912, C901
             )
         elif response.stale_killed:
             error = _stale_run_reason(response.result)
+        elif response.exit_after_answer is not None:
+            error = _exit_after_answer_run_reason(response.exit_after_answer)
         elif _exit_code_failed(response):
             error = _exit_code_run_reason(response)
         else:

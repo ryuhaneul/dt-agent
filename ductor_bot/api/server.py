@@ -602,7 +602,9 @@ class ApiServer:
         await channel.send(
             {
                 "type": "result",
-                "text": result.text,
+                "text": f"{result.text}\n\n{result.exit_notice}"
+                if result.exit_notice
+                else result.text,
                 "stream_fallback": result.stream_fallback,
                 "files": files,
             },

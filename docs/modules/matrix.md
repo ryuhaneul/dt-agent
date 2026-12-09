@@ -40,6 +40,8 @@ Matrix uses **segment-based streaming**: text is buffered and flushed as separat
 - `MatrixStreamEditor.on_system()`: flushes buffer; status markers are also suppressed
 - Final segment gets button extraction via `ButtonTracker`
 
+A non-empty `result.exit_notice` is sent as a separate message after the answer: in streaming and non-streaming turns, command replies, text-input button choices and named-session buttons.
+
 ### Typing indicator
 
 `MatrixTypingContext` runs a background keep-alive task that re-sends the typing notification every 5 seconds. This is necessary because:

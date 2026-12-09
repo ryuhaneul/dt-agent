@@ -8,6 +8,7 @@ import asyncio
 import inspect
 import json
 import stat
+from dataclasses import replace as replace_fields
 from datetime import UTC, datetime, timedelta
 from threading import Event
 from types import MethodType, SimpleNamespace
@@ -27,7 +28,7 @@ from ductor_bot.chat_log.ids import new_id
 from ductor_bot.chat_log.outbox import Outbox
 from ductor_bot.chat_log.recorder import HistoryRecorder
 from ductor_bot.cli.process_registry import ProcessRegistry
-from ductor_bot.cli.types import AgentRequest, AgentResponse
+from ductor_bot.cli.types import AgentRequest, AgentResponse, ExitAfterAnswer
 from ductor_bot.config import AgentConfig
 from ductor_bot.i18n.loader import TranslationStore
 from ductor_bot.infra import file_lock
@@ -882,3 +883,101 @@ _QueueJournal(Path(sys.argv[1])).mark(sys.argv[2], 'started')
     assert not list(paths.webchat_dir.glob("queue_journal.jsonl.*.tmp"))
     await WebTurns(bot, runtime).recover_pending()
     assert len(await runtime.history.read("-123.7")) == 1
+
+
+_EXIT_NOTICE = (
+    "_The CLI exited with code 7 after this answer. The request was not run again; "
+    "part of the work may be unfinished._"
+)
+
+
+@pytest.mark.parametrize("state", ["ok", "error", "aborted", "blocked"])
+async def test_web_exit_notice_record_and_mirror(tmp_path, monkeypatch, state):
+    answer = "ANSWER\n\n[button:A] [button:B]"
+    tid = "-123.7"
+    key = SessionKey.telegram(-123, 7)
+
+    async def run(root, flagged):
+        _, bot, runtime = harness(root)
+        orch = bot._orch
+        orch._config = bot.config
+        session, _ = await orch._sessions.resolve_session(key)
+        turns = WebTurns(bot, runtime)
+        queue = runtime.events.subscribe()
+        response = AgentResponse(
+            result=answer,
+            exit_after_answer=ExitAfterAnswer(7, answer) if flagged else None,
+        )
+
+        async def route(dispatch):
+            await dispatch.on_text_delta(answer)
+            return await _finalize_turn(
+                orch, key, AgentRequest(prompt="hello", model_override="opus", provider_override="claude"), session, response,
+                flow_label="Streaming",
+            )
+
+        orch._route_message = route
+        orch._handle_message_impl = MethodType(Orchestrator._handle_message_impl, orch)
+        orch.handle_message_streaming = MethodType(Orchestrator.handle_message_streaming, orch)
+        original_append = runtime.history.append
+
+        async def append(target, entry, **kwargs):
+            if entry.role == "bot" and entry.turn_id:
+                if state == "error":
+                    entry = replace_fields(entry, status="error")
+                elif state == "aborted":
+                    orch._process_registry._aborted_topics.add((key.chat_id, key.topic_id))
+                elif state == "blocked":
+                    turns.blocked.add(tid)
+            return await original_append(target, entry, **kwargs)
+
+        monkeypatch.setattr(runtime.history, "append", append)
+        turn_id = await turns.submit(tid, "hello")
+        await turns._tasks[turn_id]
+        rows = [row for row in await runtime.history.read(tid) if row.role == "bot"]
+        metadata = await runtime.history.metadata(tid, include_activity=True)
+        mirrors = [item for item in await runtime.outbox.pending() if item.kind == "reply_mirror"]
+        deltas = []
+        while not queue.empty():
+            event = queue.get_nowait()
+            if event["type"] == "delta":
+                deltas.append(event["text"])
+        return rows, metadata, mirrors, deltas
+
+    baseline, baseline_meta, baseline_mirrors, baseline_deltas = await run(tmp_path / "good", False)
+    actual, actual_meta, mirrors, deltas = await run(tmp_path / "exit", True)
+    assert len(baseline) == 1
+    assert len(actual) == 2
+    first, notice = actual
+    good = baseline[0]
+    assert replace_fields(first, id=good.id, ts=good.ts, turn_id=good.turn_id) == good
+    assert actual_meta.get(first.id) == baseline_meta.get(good.id)
+    assert actual_meta.get(notice.id) is None
+    assert notice.text == _EXIT_NOTICE
+    assert notice.turn_id is None
+    assert deltas == baseline_deltas == [answer]
+    if state == "ok":
+        assert len(baseline_mirrors) == 1
+        assert len(mirrors) == 2
+        assert mirrors[0].history_id == first.id
+        good_mirror = baseline_mirrors[0]
+        assert replace_fields(
+            mirrors[0], id=good_mirror.id, created=good_mirror.created,
+            updated=good_mirror.updated, history_id=good_mirror.history_id,
+        ) == good_mirror
+        assert (mirrors[1].text, mirrors[1].history_id, mirrors[1].buttons_session) == (
+            _EXIT_NOTICE, notice.id, None,
+        )
+        assert (mirrors[1].chat_id, mirrors[1].topic_id, mirrors[1].tid) == (
+            key.chat_id, key.topic_id, tid,
+        )
+    elif state == "aborted":
+        assert len(baseline_mirrors) == len(mirrors) == 1
+        assert mirrors[0].history_id == first.id
+        good_mirror = baseline_mirrors[0]
+        assert replace_fields(
+            mirrors[0], id=good_mirror.id, created=good_mirror.created,
+            updated=good_mirror.updated, history_id=good_mirror.history_id,
+        ) == good_mirror
+    else:
+        assert baseline_mirrors == mirrors == []

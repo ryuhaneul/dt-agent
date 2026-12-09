@@ -14,6 +14,7 @@ from ductor_bot.i18n import t
 from ductor_bot.messenger.telegram.callbacks import recorded_keyboard_observer
 from ductor_bot.messenger.telegram.sender import (
     SendRichOpts,
+    send_exit_notice,
     send_files_from_text,
     send_rich,
 )
@@ -251,11 +252,13 @@ async def run_non_streaming_message(
         enabled=_status_reaction_enabled(dispatch.scene_config) and reaction_target is not None,
     )
     delivery = contextlib.ExitStack()
+    exit_notice = ""
     try:
         await tracker.set_thinking()
         async with TypingContext(dispatch.bot, dispatch.key.chat_id, thread_id=dispatch.thread_id):
             result = await dispatch.orchestrator.handle_message(dispatch.key, dispatch.text)
 
+        exit_notice = result.exit_notice
         delivery.enter_context(_sending(dispatch.reply_phase))
         footer = _build_footer(result, dispatch.scene_config)
         result.text += footer
@@ -274,8 +277,13 @@ async def run_non_streaming_message(
         )
         return result.text
     finally:
-        delivery.close()
-        await tracker.clear()
+        try:
+            await send_exit_notice(
+                dispatch.bot, dispatch.key.chat_id, exit_notice, thread_id=dispatch.thread_id
+            )
+        finally:
+            delivery.close()
+            await tracker.clear()
 
 
 async def run_streaming_message(  # noqa: C901, PLR0915
@@ -383,6 +391,7 @@ async def run_streaming_message(  # noqa: C901, PLR0915
             await on_system("thinking")
 
     delivery = contextlib.ExitStack()
+    exit_notice = ""
     try:
         await tracker.set_thinking()
         async with TypingContext(dispatch.bot, dispatch.key.chat_id, thread_id=dispatch.thread_id):
@@ -395,6 +404,7 @@ async def run_streaming_message(  # noqa: C901, PLR0915
                 on_reasoning_delta=on_reasoning,
             )
 
+        exit_notice = result.exit_notice
         delivery.enter_context(_sending(dispatch.reply_phase))
         await coalescer.flush(force=True)
         coalescer.stop()
@@ -454,5 +464,10 @@ async def run_streaming_message(  # noqa: C901, PLR0915
 
         return result.text
     finally:
-        delivery.close()
-        await tracker.clear()
+        try:
+            await send_exit_notice(
+                dispatch.bot, dispatch.key.chat_id, exit_notice, thread_id=dispatch.thread_id
+            )
+        finally:
+            delivery.close()
+            await tracker.clear()

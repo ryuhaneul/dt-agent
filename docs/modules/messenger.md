@@ -218,6 +218,7 @@ Streaming, button, file and seen-indicator behavior is implemented by each
 concrete transport. Telegram uses editable streams and inline keyboards; Matrix
 uses segmented streaming and reaction-based selectors. `HeadlessBot` has no
 messenger output or registered delivery adapter.
+Every transport sends `OrchestratorResult.exit_notice` as a separate message after the answer; stream editors and senders are not involved.
 
 ## Queued user message context
 

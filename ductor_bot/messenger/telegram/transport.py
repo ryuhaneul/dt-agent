@@ -307,6 +307,17 @@ class TelegramTransport:
         from aiogram.exceptions import TelegramAPIError
 
         opts = SendRichOpts(allowed_roots=self._roots(), thread_id=env.topic_id)
+        if env.metadata.get("exit_notice"):
+            if "heartbeat_fallback_chat_id" in env.metadata:
+                await send_rich(
+                    self._bot.bot_instance,
+                    env.metadata["heartbeat_fallback_chat_id"],
+                    env.result_text,
+                    SendRichOpts(allowed_roots=self._roots()),
+                )
+            else:
+                await self._send_part(env, env.chat_id, env.result_text, opts)
+            return
         try:
             await self._send_part(env, env.chat_id, env.result_text, opts)
             logger.info("Heartbeat delivered")
@@ -322,6 +333,7 @@ class TelegramTransport:
                 text=env.result_text,
             )
             fallback_id = self._bot._config.allowed_user_ids[0]
+            env.metadata["heartbeat_fallback_chat_id"] = fallback_id
             await send_rich(
                 self._bot.bot_instance,
                 fallback_id,
@@ -436,6 +448,29 @@ class TelegramTransport:
                     await self._send_part(env, env.chat_id, env.result_text, opts)
                 finally:
                     env.metadata["chat_log_entry_id"] = question_id
+
+    async def send_exit_notice(
+        self,
+        chat_id: int,
+        notice: str,
+        *,
+        topic_id: int | None = None,
+        history_id: str | None = None,
+    ) -> None:
+        """Use the same ordered delivery path as a webhook/report answer."""
+        if not notice:
+            return
+        from ductor_bot.bus.adapters import from_webhook_wake
+
+        env = from_webhook_wake(chat_id, "")
+        env.topic_id = topic_id
+        env.result_text = notice
+        if history_id is not None:
+            env.metadata["chat_log_entry_id"] = history_id
+        try:
+            await self._send_part(env, chat_id, notice, SendRichOpts(thread_id=topic_id))
+        except Exception:
+            logger.warning("Exit notice delivery failed", exc_info=True)
 
     async def _deliver_webhook_wake(self, env: Envelope) -> None:
         """Deliver webhook wake result."""

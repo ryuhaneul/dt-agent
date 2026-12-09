@@ -3,6 +3,7 @@
 # -- Session management -------------------------------------------------------
 
 [session]
+exit_after_answer = "_이 답변을 마친 뒤 CLI가 코드 {code}(으)로 종료됐어요. 요청을 다시 실행하지 않았으며, 작업의 일부가 끝나지 않았을 수 있어요._"
 error_header = "**세션 오류**"
 error_body = """\
 [{model}] 오류가 발생했어요.

@@ -73,6 +73,7 @@ See [recording](chat_log.md) and [web chat](webchat.md).
 
 - `model_name`: resolved model identifier used for the turn
 - `duration_ms`: wall-clock execution time in milliseconds
+- `exit_notice`: one-line notice for a turn whose CLI reported its answer and then exited with a code above zero (`exit_after_answer`); empty otherwise. `text` never contains it: whatever delivers the result sends the notice as a separate message after the answer.
 
 ## Command registry
 
@@ -145,11 +146,15 @@ Important model-selector behavior:
 - session update on success
 - successful tool-only / empty turns are converted into a neutral visible status line instead of disappearing
 
+A response carrying `exit_after_answer` is not treated as an error and is not checked for a rejected session: the turn returns the reported answer as `text`, sets `exit_notice`, updates the session like a successful turn and is not run again. A user stop is read first and returns the usual empty result. A blank answer on an error-marked response is the exception: it is handled as an ordinary error, without a notice.
+
 ### Named session flow
 
 - named session registry lookup/resume
 - foreground follow-up support (`@name <msg>`)
 - appended prompt: the file blocks only (never MAINMEMORY), as before; for Claude with the snapshot off the request also carries the snapshot flag. The shared `build_append_prompt(..., include_mainmemory_policy=False)` assembles it
+
+The same applies to foreground named turns: `text` is the tagged answer and `exit_notice` carries the notice.
 
 ### Heartbeat flow
 
@@ -157,6 +162,8 @@ Important model-selector behavior:
 - requires a resumable active session and preserves its provider/model/reasoning effort (empty stored model falls back to the configured model)
 - cooldown checks
 - ACK-token suppression
+
+With `exit_after_answer`, an alert is returned as `ALERT` with the notice in `HeartbeatOutcome.exit_notice`; an acknowledgment-only or empty answer becomes `FAILED` with the reason `exit_after_answer`. Neither is checked for a rejected session.
 
 ## Injection paths (`injection.py`)
 

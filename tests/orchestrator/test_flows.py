@@ -7,14 +7,18 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from ductor_bot.cli.types import AgentResponse
+from ductor_bot.cli.types import AgentResponse, ExitAfterAnswer
 from ductor_bot.orchestrator.core import Orchestrator
 from ductor_bot.orchestrator.flows import (
+    StreamingCallbacks,
     _finish_normal,
+    _is_invalid_session,
     _strip_ack_token,
+    _turn_finished,
     _update_session,
     heartbeat_flow,
     named_session_flow,
+    named_session_streaming,
     normal,
     normal_streaming,
 )
@@ -1042,3 +1046,181 @@ async def test_named_autocompact_metadata_failure_uses_agent_global(orch, error,
     assert "Autocompact topic lookup failed" in caplog.text
     assert "SYNTHETIC_PRIVATE_VALUE" not in caplog.text
     assert "/private/path" not in caplog.text
+
+
+_EXIT_NOTICE = (
+    "_The CLI exited with code 7 after this answer. The request was not run again; "
+    "part of the work may be unfinished._"
+)
+
+
+def test_exit_after_answer_is_finished_not_invalid(orch: Orchestrator) -> None:
+    key = SessionKey(chat_id=1)
+    diagnostic = "No conversation found with session ID: missing"
+    response = _mock_response(result=diagnostic, is_error=True)
+    assert _is_invalid_session(response) is True
+    assert _turn_finished(orch, key, response) is False
+    response = _mock_response(
+        result=diagnostic, is_error=True, exit_after_answer=ExitAfterAnswer(7, "Answer")
+    )
+    assert _is_invalid_session(response) is False
+    assert _turn_finished(orch, key, response) is True
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize(
+    ("answer", "raw", "is_error", "returncode", "code"),
+    [
+        ("Answer", "Answer", False, 1, 1),
+        ("Answer", "Diagnostic", True, 7, 7),
+        ("Answer", "No conversation found with session ID: missing", True, 7, 7),
+        ("", "", False, 7, 7),
+        ("Answer", "Answer", False, None, 7),
+    ],
+)
+async def test_normal_exit_after_answer(
+    orch: Orchestrator, streaming, answer, raw, is_error, returncode, code
+) -> None:
+    async def turn(key, response):
+        delta = AsyncMock()
+
+        async def execute(request, **kwargs):
+            if streaming and answer:
+                await kwargs["on_text_delta"](answer)
+            return response
+
+        mock = AsyncMock(side_effect=execute)
+        if streaming:
+            orch._cli_service.execute_streaming = mock
+            result = await normal_streaming(
+                orch, key, "Hello", cbs=StreamingCallbacks(on_text_delta=delta)
+            )
+        else:
+            orch._cli_service.execute = mock
+            result = await normal(orch, key, "Hello")
+        mock.assert_awaited_once()
+        session = await orch._sessions.get_active(key)
+        assert session is not None
+        return result, delta.await_args_list, (session.session_id, session.message_count)
+
+    good, good_deltas, good_session = await turn(
+        SessionKey(chat_id=1, topic_id=1), _mock_response(result=answer)
+    )
+    actual, deltas, session = await turn(
+        SessionKey(chat_id=1, topic_id=2),
+        _mock_response(
+            result=raw,
+            is_error=is_error,
+            returncode=returncode,
+            exit_after_answer=ExitAfterAnswer(code, answer),
+        ),
+    )
+    assert good.exit_notice == ""
+    assert actual.text == good.text
+    assert actual.exit_notice == (
+        f"_The CLI exited with code {code} after this answer. The request was not run again; "
+        "part of the work may be unfinished._"
+    )
+    assert deltas == good_deltas
+    assert session == good_session == ("sess-123", 1)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("mode", ["error", "invalid_session", "abort"])
+async def test_normal_exit_notice_absent(orch: Orchestrator, streaming, mode) -> None:
+    key = SessionKey(chat_id=1)
+    method = "execute_streaming" if streaming else "execute"
+    flow = normal_streaming if streaming else normal
+    await _establish_session(orch)
+    if mode == "abort":
+        response = _mock_response(exit_after_answer=ExitAfterAnswer(7, "Answer"))
+        orch._process_registry._aborted.add(1)
+    elif mode == "invalid_session":
+        response = _mock_response(
+            is_error=True, result="No conversation found with session ID: missing"
+        )
+    else:
+        response = _mock_response(is_error=True, result="Diagnostic")
+    mock = AsyncMock(side_effect=[response, _mock_response()] if mode == "invalid_session" else [response])
+    setattr(orch._cli_service, method, mock)
+    result = await flow(orch, key, "Hello")
+    assert result.exit_notice == ""
+    assert mock.await_count == (2 if mode == "invalid_session" else 1)
+    if mode == "abort":
+        assert result.text == ""
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_named_exit_after_answer(orch: Orchestrator, streaming: bool) -> None:
+    key = SessionKey(chat_id=1)
+    ns = orch._named_sessions.create(1, "claude", "opus", "Setup")
+    orch._named_sessions.update_after_response(1, ns.name, "old-session")
+    mock = AsyncMock(return_value=_mock_response(
+        result="Diagnostic", is_error=True, exit_after_answer=ExitAfterAnswer(7, "Answer")
+    ))
+    if streaming:
+        orch._cli_service.execute_streaming = mock
+        result = await named_session_streaming(orch, key, ns.name, "Hello")
+    else:
+        orch._cli_service.execute = mock
+        result = await named_session_flow(orch, key, ns.name, "Hello")
+    assert result.text == f"**[{ns.name} | claude]**\nAnswer"
+    assert result.exit_notice == _EXIT_NOTICE
+    mock.assert_awaited_once()
+    assert orch._named_sessions.get(1, ns.name).session_id == "sess-123"
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize("answer", ["", "  \n"])
+@pytest.mark.parametrize("raw", ["Diagnostic", "No conversation found with session ID: missing"])
+async def test_blank_exit_after_answer_preserves_foreground_error(
+    orch: Orchestrator, streaming: bool, named: bool, answer: str, raw: str
+) -> None:
+    from dataclasses import asdict
+    from datetime import UTC, datetime
+
+    import time_machine
+
+    from ductor_bot.session.named import NamedSession
+
+    async def turn(chat_id, exit_after_answer):
+        key = SessionKey(chat_id=chat_id)
+        if named:
+            orch._named_sessions.add(
+                NamedSession("worker", chat_id, "claude", "opus", "old-session", "seed", "idle", 0)
+            )
+        else:
+            session, _ = await orch._sessions.resolve_session(key, provider="claude", model="opus")
+            session.session_id = "old-session"
+            await orch._sessions.update_session(session)
+        response = _mock_response(
+            result=raw,
+            is_error=True,
+            returncode=1,
+            exit_after_answer=exit_after_answer,
+        )
+        execute = AsyncMock(return_value=response)
+        if streaming:
+            orch._cli_service.execute_streaming = execute
+        else:
+            orch._cli_service.execute = execute
+        if named:
+            flow = named_session_streaming if streaming else named_session_flow
+            result = await flow(orch, key, "worker", "Hello")
+            session = orch._named_sessions.get(chat_id, "worker")
+        else:
+            flow = normal_streaming if streaming else normal
+            result = await flow(orch, key, "Hello")
+            session = await orch._sessions.get_active(key)
+        state = asdict(session) if session is not None else None
+        if state is not None:
+            state.pop("chat_id")
+        return result.model_dump(), execute.await_count, state
+
+    with time_machine.travel(datetime(2026, 1, 1, tzinfo=UTC), tick=False):
+        baseline = await turn(1, None)
+        actual = await turn(2, ExitAfterAnswer(1, answer))
+    assert actual == baseline
+    assert actual[0]["exit_notice"] == ""
+    assert actual[1] == (2 if not named and raw.startswith("No conversation") else 1)

@@ -52,7 +52,9 @@ def _make_server(
     server = ApiServer(config, default_chat_id=default_chat_id)
     server.set_message_handler(
         message_handler
-        or AsyncMock(return_value=SimpleNamespace(text="ok", stream_fallback=False)),
+        or AsyncMock(
+            return_value=SimpleNamespace(text="ok", stream_fallback=False, exit_notice="")
+        ),
     )
     server.set_abort_handler(abort_handler or AsyncMock(return_value=0))
     upload = tmp_path / "uploads"
@@ -282,7 +284,7 @@ class TestEncryptedMessages:
             )
             await on_text_delta("chunk1")
             await on_text_delta("chunk2")
-            return SimpleNamespace(text="chunk1chunk2", stream_fallback=False)
+            return SimpleNamespace(text="chunk1chunk2", stream_fallback=False, exit_notice="")
 
         server = _make_server(tmp_path, message_handler=AsyncMock(side_effect=fake_handler))
         app = _build_app(server)
@@ -451,6 +453,7 @@ class TestEncryptedFileRefs:
         handler = AsyncMock(
             return_value=SimpleNamespace(
                 text="Here is the file <file:/tmp/chart.png>",
+                exit_notice="",
                 stream_fallback=False,
             ),
         )
@@ -484,3 +487,41 @@ async def test_api_turn_keeps_legacy_session_key(
     key = server._handle_message.await_args.args[0]
     assert (key.transport, key.chat_id) == ("tg", 87654)
     await ws.close()
+
+
+async def test_exit_notice_only_in_final_result_frame(tmp_path: Path) -> None:
+    notice = (
+        "_The CLI exited with code 7 after this answer. The request was not run again; "
+        "part of the work may be unfinished._"
+    )
+
+    async def run(exit_notice: str) -> list[dict[str, Any]]:
+        async def handler(_key, _text, *, on_text_delta, **_callbacks):
+            await on_text_delta("An")
+            await on_text_delta("swer")
+            return SimpleNamespace(text="Answer", stream_fallback=False, exit_notice=exit_notice)
+
+        root = tmp_path / ("exit" if exit_notice else "success")
+        root.mkdir()
+        server = _make_server(root, message_handler=AsyncMock(side_effect=handler))
+        async with TestClient(TestServer(_build_app(server))) as client:
+            ws = await client.ws_connect("/ws")
+            try:
+                e2e, _ = await _do_handshake(ws)
+                await _send_encrypted(ws, e2e, {"type": "message", "text": "hello"})
+                return [await _recv_encrypted(ws, e2e) for _ in range(3)]
+            finally:
+                await ws.close()
+
+    baseline = await run("")
+    actual = await run(notice)
+    assert baseline == [
+        {"type": "text_delta", "data": "An"},
+        {"type": "text_delta", "data": "swer"},
+        {"type": "result", "text": "Answer", "stream_fallback": False, "files": []},
+    ]
+    assert actual == [
+        *baseline[:-1],
+        {"type": "result", "text": "Answer\n\n" + notice, "stream_fallback": False, "files": []},
+    ]
+    assert list(actual[-1]) == list(baseline[-1])

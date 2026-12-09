@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from ductor_bot.cli.types import CLIResponse
+from ductor_bot.cli.types import CLIResponse, ExitAfterAnswer
 from ductor_bot.config import AgentConfig
 from ductor_bot.multiagent.delegation import InterAgentTurnFailed
 from ductor_bot.orchestrator.core import Orchestrator
@@ -820,3 +820,39 @@ async def test_autocompact_uses_recipient_session_not_sender_topic(orch_ia, reci
     assert request.chat_id == 12345
     assert request.topic_id is None
     assert (await orch_ia._sessions.get_active(SessionKey(chat_id=-900, topic_id=99))).autocompact == 1000000
+
+
+@pytest.mark.parametrize(
+    ("is_error", "raw", "answer"),
+    [
+        (False, "Answer", "Answer"),
+        (True, "Diagnostic", "Answer"),
+        (False, "", ""),
+        (True, "No conversation found with session ID: sess-001", "Answer"),
+    ],
+)
+async def test_interagent_exit_after_answer(orch_ia, is_error, raw, answer):
+    await orch_ia.handle_interagent_message("main", "Seed")
+    execute = AsyncMock(return_value=CLIResponse(
+        session_id="final-id",
+        result=raw,
+        is_error=is_error,
+        exit_after_answer=ExitAfterAnswer(7, answer),
+    ))
+    orch_ia._cli_service.execute = execute
+    with pytest.raises(InterAgentTurnFailed) as raised:
+        await orch_ia.handle_interagent_message("main", "Work")
+    expected = (
+        "The recipient's CLI run exited with code 7 after reporting a result; "
+        "the request may have been partly carried out."
+    )
+    if answer:
+        expected += " Output before exit: " + answer
+    assert str(raised.value) == expected
+    assert raised.value.session_name == "ia-main"
+    assert raised.value.provider_switch_notice == ""
+    execute.assert_awaited_once()
+    assert execute.await_args.args[0].resume_session == "sess-001"
+    ns = orch_ia._named_sessions.get(12345, "ia-main")
+    assert ns.status == "idle"
+    assert ns.session_id == "final-id"

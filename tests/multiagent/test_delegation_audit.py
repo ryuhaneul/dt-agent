@@ -315,7 +315,7 @@ async def test_encrypted_api_dispatch_to_dedicated_source_header(
         await asyncio.wait_for(bus._async_tasks[task_id].asyncio_task, 1)
         result = delivered.call_args.args[0]
         assert result.success
-        return SimpleNamespace(text=result.result_text, stream_fallback=False)
+        return SimpleNamespace(text=result.result_text, stream_fallback=False, exit_notice="")
 
     worker._cli_service.execute.side_effect = sub_execute
     server = ApiServer(

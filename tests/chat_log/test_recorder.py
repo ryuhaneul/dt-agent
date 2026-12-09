@@ -612,3 +612,74 @@ async def test_command_sync_recorder_preserves_selector_grid(orch):
     assert (await store.metadata("123.7"))[reply.id]["buttons"] == [
         [{"text": "Claude", "callback_data": "ms:p:claude"}]
     ]
+
+
+_EXIT_NOTICE = (
+    "_The CLI exited with code 7 after this answer. The request was not run again; "
+    "part of the work may be unfinished._"
+)
+
+
+@pytest.mark.parametrize("answer", ["ANSWER", "ANSWER\n\n[button:A] [button:B]"])
+async def test_finish_records_exit_notice_separately(orch, answer):
+    store, _, recorder = storage(orch)
+
+    async def record(topic_id, exit_notice):
+        dispatch = SimpleNamespace(
+            key=SessionKey.telegram(123, topic_id),
+            transport_override=None,
+            text="hello",
+            counts_as_activity=True,
+        )
+        result = OrchestratorResult(text=answer, exit_notice=exit_notice)
+        await recorder.begin(dispatch)
+        await recorder.finish(dispatch, result)
+        rows = await store.read(f"123.{topic_id}")
+        metadata = await store.metadata(f"123.{topic_id}", include_activity=True)
+        return [row for row in rows if row.role == "bot"], metadata, result
+
+    baseline, baseline_meta, _ = await record(1, "")
+    actual, actual_meta, result = await record(2, _EXIT_NOTICE)
+    assert len(baseline) == 1
+    assert len(actual) == 2
+    first, notice = actual
+    from dataclasses import replace
+
+    assert replace(first, id=baseline[0].id, ts=baseline[0].ts) == baseline[0]
+    assert actual_meta.get(first.id) == baseline_meta.get(baseline[0].id)
+    assert actual_meta.get(notice.id) is None
+    assert notice.text == _EXIT_NOTICE
+    assert notice.source == "telegram"
+    assert notice.turn_id is None
+    assert notice.status is None
+    assert result._exit_notice_entry_id == notice.id
+
+
+@pytest.mark.parametrize("status", ["ok", "error", "aborted"])
+async def test_finish_web_exit_notice_status(orch, status):
+    store, _, recorder = storage(orch)
+    dispatch = SimpleNamespace(
+        key=SessionKey.telegram(123, 7),
+        transport_override="api",
+        text="hello",
+        counts_as_activity=True,
+    )
+    result = OrchestratorResult(text="ANSWER", exit_notice=_EXIT_NOTICE)
+    source = chat_log_source.set("web")
+    turn = chat_log_turn.set(
+        {"turn_id": "turn", "user_entry_id": "123456abcdef", "reply_entry_id": "abcdef123456"}
+    )
+    try:
+        await recorder.begin(dispatch)
+        await recorder.finish(dispatch, result, status=status)
+    finally:
+        chat_log_turn.reset(turn)
+        chat_log_source.reset(source)
+    rows = await store.read("123.7")
+    assert [(row.role, row.text, row.status, row.turn_id) for row in rows] == [
+        ("user", "hello", None, "turn"),
+        ("bot", "ANSWER", status, "turn"),
+        ("bot", _EXIT_NOTICE, status, None),
+    ]
+    assert result._exit_notice_entry_id == rows[-1].id
+    assert await store.metadata("123.7", include_activity=True) == {}

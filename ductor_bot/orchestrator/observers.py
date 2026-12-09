@@ -59,6 +59,26 @@ def _cron_ack(env: Envelope, delivery_mode: str) -> tuple[bool, str, list[str]]:
     return env.delivered, env.delivery_error, env.failed_transports
 
 
+async def _submit_heartbeat_exit_notice(bus: MessageBus, alert: Envelope, exit_notice: str) -> None:
+    """Submit the exit notice of a heartbeat alert as its own envelope.
+
+    The notice goes to the chat the alert was sent to: a transport that fell back
+    to another chat records it on the alert envelope, and it is copied here.
+    """
+    if not exit_notice:
+        return
+    from ductor_bot.bus.adapters import from_heartbeat
+
+    notice = from_heartbeat(alert.chat_id, exit_notice, alert.topic_id, transport=alert.transport)
+    notice.metadata["exit_notice"] = True
+    if "heartbeat_fallback_chat_id" in alert.metadata:
+        notice.metadata["heartbeat_fallback_chat_id"] = alert.metadata["heartbeat_fallback_chat_id"]
+    try:
+        await bus.submit(notice)
+    except Exception:
+        logger.warning("Exit notice delivery failed", exc_info=True)
+
+
 class ObserverManager:
     """Owns all background observers and manages their lifecycle."""
 
@@ -300,8 +320,12 @@ class ObserverManager:
             text: str,
             topic_id: int | None = None,
             transport: str = "tg",
+            *,
+            exit_notice: str = "",
         ) -> None:
-            await bus.submit(from_heartbeat(chat_id, text, topic_id, transport=transport))
+            env = from_heartbeat(chat_id, text, topic_id, transport=transport)
+            await bus.submit(env)
+            await _submit_heartbeat_exit_notice(bus, env, exit_notice)
 
         self.heartbeat.set_result_handler(_on_heartbeat)
 

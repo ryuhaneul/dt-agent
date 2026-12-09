@@ -48,6 +48,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+async def _send_exit_notice(
+    send: Callable[[str, str], Awaitable[str | None]], room_id: str, notice: str
+) -> None:
+    if notice:
+        try:
+            await send(room_id, notice)
+        except Exception:
+            logger.warning("Exit notice delivery failed", exc_info=True)
+
+
 def _expand_marker(ductor_home: str) -> Path:
     """Return the restart-marker path (sync, no I/O)."""
     return Path(ductor_home).expanduser() / "restart-requested"
@@ -681,8 +691,11 @@ class MatrixBot:
         if not orch:
             return
         result = await orch.handle_message(key, text)
-        if result and result.text:
-            await self._send_selector_response(room_id, result.text, result.buttons)
+        try:
+            if result and result.text:
+                await self._send_selector_response(room_id, result.text, result.buttons)
+        finally:
+            await _send_exit_notice(self._send_rich, room_id, result.exit_notice)
 
     async def _dispatch_with_lock(
         self, key: SessionKey, text: str, room_id: str, event: object
@@ -806,8 +819,12 @@ class MatrixBot:
                 on_tool_activity=editor.on_tool,
                 on_system_status=editor.on_system,
             )
+        exit_notice = result.exit_notice
         self._maybe_append_footer(result)
-        await editor.finalize(result.text)
+        try:
+            await editor.finalize(result.text)
+        finally:
+            await _send_exit_notice(self._send_rich, room_id, exit_notice)
 
     async def _run_non_streaming(
         self, key: SessionKey, text: str, room_id: str, event: object
@@ -820,10 +837,14 @@ class MatrixBot:
         async with MatrixTypingContext(self._client, room_id):
             result = await orch.handle_message(key, text)
 
+        exit_notice = result.exit_notice
         self._maybe_append_footer(result)
-        if result.text:
-            formatted = self._button_tracker.extract_and_format(room_id, result.text)
-            await self._send_rich(room_id, formatted)
+        try:
+            if result.text:
+                formatted = self._button_tracker.extract_and_format(room_id, result.text)
+                await self._send_rich(room_id, formatted)
+        finally:
+            await _send_exit_notice(self._send_rich, room_id, exit_notice)
 
     def _is_authorized(
         self,
@@ -1044,8 +1065,11 @@ class MatrixBot:
         else:
             # Unknown callback — treat as text input to the orchestrator
             resp = await orch.handle_message(key, callback_data)
-            if resp and resp.text:
-                await self._send_rich(room_id, resp.text)
+            try:
+                if resp and resp.text:
+                    await self._send_rich(room_id, resp.text)
+            finally:
+                await _send_exit_notice(self._send_rich, room_id, resp.exit_notice)
 
     # --- Named session callback ---
 
@@ -1079,8 +1103,11 @@ class MatrixBot:
 
             result = await named_session_flow(orch, key, session_name, label)
 
-        if result.text:
-            await self._send_rich(room_id, result.text)
+        try:
+            if result.text:
+                await self._send_rich(room_id, result.text)
+        finally:
+            await _send_exit_notice(self._send_rich, room_id, result.exit_notice)
 
     # --- Join notification ---
 

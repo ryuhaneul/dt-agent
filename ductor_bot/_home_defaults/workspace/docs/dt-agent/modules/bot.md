@@ -202,6 +202,8 @@ Reaction behavior:
 - reactions are best-effort and are always cleared at the end of the turn
 - when `scene.status_reaction=false` and `scene.seen_reaction=true`, the app falls back to the older one-shot seen reaction instead
 
+After the answer, also when sending it failed, a non-empty `result.exit_notice` is sent as its own message inside the reply phase, in both functions. A failure to send it is logged as a warning and does not change the outcome of the turn. The same notice follows command replies that ran a CLI turn, named-session button turns, webhook wake results and memory lint reports.
+
 ## Callback routing
 
 Special callback namespaces:

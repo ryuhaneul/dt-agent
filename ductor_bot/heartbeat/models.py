@@ -29,3 +29,4 @@ class HeartbeatOutcome:
     marker: tuple[str, str, int] | None = None
     reason: str = ""
     activity: int | None = None
+    exit_notice: str = ""

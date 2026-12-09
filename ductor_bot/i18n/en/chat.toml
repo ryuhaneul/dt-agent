@@ -3,6 +3,7 @@
 # -- Session management -------------------------------------------------------
 
 [session]
+exit_after_answer = "_The CLI exited with code {code} after this answer. The request was not run again; part of the work may be unfinished._"
 error_header = "**Session Error**"
 error_body = """\
 [{model}] An error occurred.

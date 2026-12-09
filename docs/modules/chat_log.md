@@ -72,6 +72,7 @@ Inter-agent results can be recorded, but keep their existing inter-agent retry
 path rather than this outbox. Normal Telegram foreground replies and other direct
 sends are not made durable by enabling recording. Telegram-keyed direct API turns
 can also be recorded with source `api`; Matrix/Slack turns are excluded.
+A turn with an exit notice records the answer as usual and the notice as a second bot entry without buttons.
 
 Buffered delivery uses `send_rich_progress_detailed`, tracking completed chunks.
 Long messages can split at different positions from the default `send_rich` path.

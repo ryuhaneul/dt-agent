@@ -327,6 +327,11 @@ def session_error_text(model: str, cli_detail: str = "") -> str:
     return base
 
 
+def exit_after_answer_notice(code: int) -> str:
+    """Build the notice shown after an answer whose CLI run then exited with *code*."""
+    return t("session.exit_after_answer", code=code)
+
+
 def timeout_error_text(model: str, timeout_seconds: float) -> str:
     """Build the error message shown when the CLI times out."""
     minutes = int(timeout_seconds / 60)

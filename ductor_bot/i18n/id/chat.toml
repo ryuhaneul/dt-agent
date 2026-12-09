@@ -3,6 +3,7 @@
 # -- Session management -------------------------------------------------------
 
 [session]
+exit_after_answer = "_CLI berhenti dengan kode {code} setelah jawaban ini. Permintaan tidak dijalankan ulang; sebagian pekerjaan mungkin belum selesai._"
 error_header = "**Error Sesi**"
 error_body = """\
 [{model}] Terjadi kesalahan.

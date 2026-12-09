@@ -4,6 +4,7 @@
 # -- Session-Verwaltung --------------------------------------------------------
 
 [session]
+exit_after_answer = "_Nach dieser Antwort wurde die CLI mit Code {code} beendet. Die Anfrage wurde nicht erneut ausgeführt; ein Teil der Arbeit könnte noch offen sein._"
 error_header = "**Session-Fehler**"
 error_body = """\
 [{model}] Da ist was schiefgelaufen.

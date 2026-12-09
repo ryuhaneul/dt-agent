@@ -56,6 +56,17 @@ else:
 
 logger = logging.getLogger(__name__)
 
+
+async def _send_exit_notice(
+    send: Callable[..., Awaitable[str | None]], channel_id: str, notice: str, thread_ts: str | None
+) -> None:
+    if notice:
+        try:
+            await send(channel_id, notice, thread_ts=thread_ts)
+        except Exception:
+            logger.warning("Exit notice delivery failed", exc_info=True)
+
+
 _DEFAULT_MENTIONED_THREAD_TTL_SECONDS = 3600.0
 _DEFAULT_MENTIONED_THREAD_MAX_SIZE = 200
 _DEFAULT_THREAD_CONTEXT_CACHE_MAX_SIZE = 200
@@ -497,8 +508,12 @@ class SlackBot:
             on_tool_activity=editor.on_tool,
             on_system_status=editor.on_system,
         )
+        exit_notice = result.exit_notice
         self._maybe_append_footer(result)
-        await editor.finalize(result.text)
+        try:
+            await editor.finalize(result.text)
+        finally:
+            await _send_exit_notice(self._send_rich, channel_id, exit_notice, thread_ts)
 
     async def _run_non_streaming(
         self,
@@ -511,9 +526,13 @@ class SlackBot:
         if orch is None:
             return
         result = await orch.handle_message(key, text)
+        exit_notice = result.exit_notice
         self._maybe_append_footer(result)
-        if result.text:
-            await self._send_rich(channel_id, result.text, thread_ts=thread_ts)
+        try:
+            if result.text:
+                await self._send_rich(channel_id, result.text, thread_ts=thread_ts)
+        finally:
+            await _send_exit_notice(self._send_rich, channel_id, exit_notice, thread_ts)
 
     async def _cmd_stop(
         self,
@@ -704,8 +723,11 @@ class SlackBot:
         if not orch:
             return
         result = await orch.handle_message(key, text)
-        if result and result.text:
-            await self._send_rich(channel_id, result.text, thread_ts=thread_ts)
+        try:
+            if result and result.text:
+                await self._send_rich(channel_id, result.text, thread_ts=thread_ts)
+        finally:
+            await _send_exit_notice(self._send_rich, channel_id, result.exit_notice, thread_ts)
 
     _COMMAND_DISPATCH: dict[str, Callable[..., Awaitable[None]]] = {
         "stop": _cmd_stop,

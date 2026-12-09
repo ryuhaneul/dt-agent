@@ -366,6 +366,16 @@ async def report_file(observer: Callable[[Path], Awaitable[None]] | None, path: 
             logger.exception("Failed to record delivered file metadata")
 
 
+async def send_exit_notice(
+    bot: Bot, chat_id: int, notice: str, *, thread_id: int | None = None
+) -> None:
+    if notice:
+        try:
+            await send_rich(bot, chat_id, notice, SendRichOpts(thread_id=thread_id))
+        except Exception:
+            logger.warning("Exit notice delivery failed", exc_info=True)
+
+
 async def send_rich(
     bot: Bot,
     chat_id: int,

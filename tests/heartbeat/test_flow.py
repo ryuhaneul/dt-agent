@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 import time_machine
 
-from ductor_bot.cli.types import AgentResponse
+from ductor_bot.cli.types import AgentResponse, ExitAfterAnswer
 from ductor_bot.heartbeat.models import HeartbeatStatus
 from ductor_bot.orchestrator.core import Orchestrator
 from ductor_bot.orchestrator.flows import _classify_heartbeat_response, heartbeat_flow
@@ -480,3 +480,73 @@ async def _heartbeat_request_for_existing(orch: Orchestrator, key: SessionKey) -
     with _past_cooldown():
         result = await heartbeat_flow(orch, key)
     assert result.status is HeartbeatStatus.ACK
+
+
+@pytest.mark.parametrize("answer", ["Alert", "No conversation found with session ID: missing"])
+async def test_heartbeat_exit_after_answer_alert(orch: Orchestrator, answer: str) -> None:
+    from ductor_bot.orchestrator.flows import normal
+
+    key = SessionKey(chat_id=1)
+    orch._config.heartbeat.cooldown_minutes = 0
+    orch._cli_service.execute = AsyncMock(return_value=_mock_response(result="Setup"))
+    await normal(orch, key, "init")
+    orch._cli_service.execute = AsyncMock(return_value=_mock_response(result=answer))
+    good = await heartbeat_flow(orch, key)
+    before = await orch._sessions.get_active(key)
+    count = before.message_count
+    orch._cli_service.execute = AsyncMock(
+        return_value=_mock_response(
+            result=answer,
+            is_error=True,
+            session_id="sess-new",
+            exit_after_answer=ExitAfterAnswer(7, answer),
+        )
+    )
+    actual = await heartbeat_flow(orch, key)
+    assert actual.status is good.status is HeartbeatStatus.ALERT
+    assert actual.text == good.text == answer
+    assert good.exit_notice == ""
+    assert actual.exit_notice == (
+        "_The CLI exited with code 7 after this answer. The request was not run again; "
+        "part of the work may be unfinished._"
+    )
+    assert actual.reason == good.reason == ""
+    after = await orch._sessions.get_active(key)
+    assert after.session_id == "sess-new"
+    assert after.message_count == count + 1
+
+
+@pytest.mark.parametrize("answer", ["HEARTBEAT_OK", ""])
+async def test_heartbeat_exit_after_answer_without_alert(orch: Orchestrator, answer: str) -> None:
+    from ductor_bot.orchestrator.flows import normal
+
+    key = SessionKey(chat_id=1)
+    orch._config.heartbeat.cooldown_minutes = 0
+    orch._cli_service.execute = AsyncMock(return_value=_mock_response(result="Setup"))
+    await normal(orch, key, "init")
+    orch._cli_service.execute = AsyncMock(
+        return_value=_mock_response(result=answer, exit_after_answer=ExitAfterAnswer(7, answer))
+    )
+    actual = await heartbeat_flow(orch, key)
+    assert actual.status is HeartbeatStatus.FAILED
+    assert actual.reason == "exit_after_answer"
+    assert actual.text == ""
+    assert actual.exit_notice == ""
+
+
+async def test_heartbeat_error_marked_blank_exit_after_answer(orch: Orchestrator) -> None:
+    from ductor_bot.orchestrator.flows import normal
+
+    key = SessionKey(chat_id=1)
+    orch._config.heartbeat.cooldown_minutes = 0
+    orch._cli_service.execute = AsyncMock(return_value=_mock_response(result="Setup"))
+    await normal(orch, key, "init")
+    orch._cli_service.execute = AsyncMock(
+        return_value=_mock_response(
+            result="Diagnostic", is_error=True, exit_after_answer=ExitAfterAnswer(1, "")
+        )
+    )
+    actual = await heartbeat_flow(orch, key)
+    assert actual.status is HeartbeatStatus.FAILED
+    assert actual.reason == "exit_after_answer"
+    assert actual.exit_notice == ""
