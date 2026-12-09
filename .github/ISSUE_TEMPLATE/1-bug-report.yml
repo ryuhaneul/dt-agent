@@ -73,7 +73,7 @@ body:
     attributes:
       label: "ductor version"
       description: "Run `docker compose exec ductor-bot ductor --version`."
-      placeholder: "e.g. 1.5.21"
+      placeholder: "e.g. 1.5.22"
     validations:
       required: true
 
