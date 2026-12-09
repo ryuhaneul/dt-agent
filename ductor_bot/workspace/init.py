@@ -523,6 +523,8 @@ Use button syntax at the end of messages:
 - `[button:Label]` markers
 - same line = one row
 - new line = new row
+- `[Label]` without `button:` is plain text, not a button
+- one press per message: each button must answer everything asked
 
 Keep labels short. Callback data is truncated to 64 bytes by the framework.
 Do not place button markers inside code blocks.
@@ -550,6 +552,8 @@ Use button syntax at the end of messages:
 - `[button:Label]` markers
 - same line = one row
 - new line = new row
+- `[Label]` without `button:` is plain text, not a button
+- one press per message: each button must answer everything asked
 
 In Matrix, buttons are rendered as a numbered text list. The user types \
 the label text (or number) to "press" a button — there are no clickable \

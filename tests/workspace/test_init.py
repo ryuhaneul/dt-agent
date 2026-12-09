@@ -526,6 +526,18 @@ def test_inject_slack_rules_describe_message_commands(tmp_path: Path) -> None:
     assert "Prefer `/` commands" not in content
 
 
+@pytest.mark.parametrize("transport", ["telegram", "matrix"])
+def test_inject_button_rules_name_the_marker_and_the_single_press(
+    tmp_path: Path, transport: str
+) -> None:
+    paths = _make_paths(tmp_path)
+    init_workspace(paths)
+    inject_runtime_environment(paths, transport=transport)
+    content = (paths.workspace / "CLAUDE.md").read_text()
+    assert "- `[Label]` without `button:` is plain text, not a button\n" in content
+    assert "- one press per message: each button must answer everything asked\n" in content
+
+
 def test_inject_no_duplicate(tmp_path: Path) -> None:
     """Calling inject twice does not duplicate the section."""
     paths = _make_paths(tmp_path)
