@@ -114,8 +114,12 @@ Runtime behavior:
 1. Skip disabled jobs and task-level quiet hours.
 2. By default, run the task folder's `scripts/preflight.py` if present. If it
    exits with code 0 and its last non-empty stdout line matches `skip_marker`
-   (default `HEARTBEAT_OK`), skip the agent and record `success:preflight`. The
-   agent runs as usual if the script is missing, fails, or exceeds
+   (default `HEARTBEAT_OK`), skip the agent and record `success:preflight`. Otherwise, if
+   the script exits with code 0 and its last non-empty stdout line is `PREFLIGHT_DELIVER`,
+   deliver the preceding text as a plain message regardless of `delivery_mode`
+   or `silent_on_success`, skip the agent and record `success:preflight`.
+   If the delivery marker has no preceding text, run the agent as usual. The
+   agent also runs if the script is missing, fails, or exceeds
    `cron_preflight.timeout_seconds` (default 15 seconds). Set
    `cron_preflight.enabled` to `false` to disable preflight.
 3. Acquire the optional shared dependency lock, validate the task folder, and

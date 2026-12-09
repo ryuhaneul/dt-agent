@@ -139,6 +139,10 @@ job's task folder. When there is nothing to do, print `HEARTBEAT_OK` as the last
 line of stdout and exit with code 0. The script's time limit is set by
 `cron_preflight.timeout_seconds` (15 seconds by default).
 
+To deliver a result without running the agent, print the non-empty result text,
+then `PREFLIGHT_DELIVER` as the last line of stdout and exit with code 0.
+The result arrives as a plain message in all delivery modes, even with `silent_on_success`.
+
 ## After Cron Setup
 
 Update `memory_system/MAINMEMORY.md` with inferred preference signals

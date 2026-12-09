@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 import time_machine
 
 from ductor_bot.cli.codex_cache import CodexModelCache
@@ -317,6 +318,75 @@ class TestCronObserverExecution:
         assert job is not None
         assert job.last_run_status == "success:preflight"
         assert job.last_delivery_status == "skipped"
+
+    @pytest.mark.parametrize("delivery_mode", ["separate", "inject", "in_session"])
+    @pytest.mark.parametrize(
+        ("delivery_result", "expected_status", "expected_text"),
+        [
+            ((True, "", []), "ok", None),
+            ((False, "TelegramNetworkError", []), "failed", "Report\n\nAll done."),
+        ],
+    )
+    async def test_preflight_delivers_without_agent(
+        self,
+        tmp_path: Path,
+        delivery_mode: str,
+        delivery_result: tuple[bool, str, list[str]],
+        expected_status: str,
+        expected_text: str | None,
+    ) -> None:
+        paths = _make_paths(tmp_path)
+        mgr = _make_manager(paths)
+        mgr.add_job(
+            _make_job("daily", chat_id=123, delivery_mode=delivery_mode, silent_on_success=True)
+        )
+        scripts = paths.cron_tasks_dir / "daily" / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "preflight.py").write_text("print('Report')\nprint('PREFLIGHT_DELIVER')\n")
+        observer = _make_observer(paths, mgr)
+        preflight_proc = AsyncMock()
+        preflight_proc.returncode = 0
+        preflight_proc.communicate = AsyncMock(
+            return_value=(b" Report\n\nAll done.\n PREFLIGHT_DELIVER \n\n", b"")
+        )
+        with (
+            patch("asyncio.create_subprocess_exec", return_value=preflight_proc),
+            patch("ductor_bot.cron.observer.execute_in_task_folder") as execute,
+            patch.object(observer, "_run_in_session") as in_session,
+            patch.object(observer, "_deliver_result", return_value=delivery_result) as deliver,
+        ):
+            await observer._execute_job("daily", "Do work", "daily")
+
+        execute.assert_not_awaited()
+        in_session.assert_not_awaited()
+        deliver.assert_awaited_once_with(
+            "daily", "Daily Report", "Report\n\nAll done.", "success", (123, None, "tg")
+        )
+        job = mgr.get_job("daily")
+        assert job is not None
+        assert job.last_run_status == "success:preflight"
+        assert job.last_delivery_status == expected_status
+        assert job.last_result_text == expected_text
+
+    @pytest.mark.parametrize(
+        ("returncode", "stdout"),
+        [(2, b"Report\nPREFLIGHT_DELIVER\n"), (0, b" \nPREFLIGHT_DELIVER\n")],
+    )
+    async def test_preflight_deliver_fails_open(
+        self, tmp_path: Path, returncode: int, stdout: bytes
+    ) -> None:
+        paths = _make_paths(tmp_path)
+        mgr = _make_manager(paths)
+        scripts = paths.cron_tasks_dir / "daily" / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "preflight.py").write_text("pass\n")
+        observer = _make_observer(paths, mgr)
+        preflight_proc = AsyncMock()
+        preflight_proc.returncode = returncode
+        preflight_proc.communicate = AsyncMock(return_value=(stdout, b""))
+
+        with patch("asyncio.create_subprocess_exec", return_value=preflight_proc):
+            assert await observer._run_preflight("Daily Report", "daily") is False
 
     async def test_preflight_respects_explicit_disable(self, tmp_path: Path) -> None:
         paths = _make_paths(tmp_path)

@@ -35,6 +35,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+PREFLIGHT_DELIVER_MARKER = "PREFLIGHT_DELIVER"
+
 
 def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
     """Kill a preflight including grandchildren (POSIX process group; plain kill elsewhere).
@@ -568,7 +570,7 @@ class CronObserver(BaseTaskObserver):
         tz = resolve_user_timezone(self._config.user_timezone)
         return f"{datetime.now(tz).isoformat(timespec='seconds')} ({tz.key})"
 
-    async def _execute_job_inner(
+    async def _execute_job_inner(  # noqa: C901, PLR0911
         self,
         job_id: str,
         instruction: str,
@@ -591,7 +593,22 @@ class CronObserver(BaseTaskObserver):
         logger.info("Cron job starting job=%s", job_title)
         t0 = time.monotonic()
 
-        if await self._run_preflight(job_title, task_folder):
+        preflight_result = await self._run_preflight(job_title, task_folder)
+        if isinstance(preflight_result, str):
+            delivered, delivery_error, failed_transports = await self._deliver_result(
+                job_id, job_title, preflight_result, "success", routing
+            )
+            self._manager.update_run_status(
+                job_id,
+                status="success:preflight",
+                delivery_status="ok" if delivered else "failed",
+                delivery_error=delivery_error,
+                failed_transports=failed_transports,
+                result_text=None if delivered else preflight_result,
+            )
+            await self._refresh_mtime()
+            return
+        if preflight_result:
             self._manager.update_run_status(
                 job_id,
                 status="success:preflight",
@@ -825,8 +842,10 @@ class CronObserver(BaseTaskObserver):
         )
         await self._refresh_mtime()
 
-    async def _run_preflight(self, job_title: str, task_folder: str) -> bool:
-        """Return true when an enabled task-local preflight safely skips the agent."""
+    async def _run_preflight(  # noqa: PLR0911
+        self, job_title: str, task_folder: str
+    ) -> bool | str:
+        """Return True to skip the agent, False to run it, or text to deliver directly."""
         preflight = self._config.cron_preflight
         if not preflight.enabled:
             return False
@@ -888,6 +907,15 @@ class CronObserver(BaseTaskObserver):
         if proc.returncode == 0 and last_line == preflight.skip_marker:
             logger.info("Cron preflight skipped agent job=%s task=%s", job_title, task_folder)
             return True
+        if proc.returncode == 0 and last_line == PREFLIGHT_DELIVER_MARKER:
+            result = "".join(output.rstrip().splitlines(keepends=True)[:-1]).strip()
+            if result:
+                logger.info(
+                    "Cron preflight delivered result job=%s task=%s", job_title, task_folder
+                )
+                return result
+            logger.warning("Cron preflight empty result job=%s task=%s", job_title, task_folder)
+            return False
         if proc.returncode not in (0, 2) or error:
             logger.warning(
                 "Cron preflight failed open job=%s returncode=%s stdout=%d stderr=%d",

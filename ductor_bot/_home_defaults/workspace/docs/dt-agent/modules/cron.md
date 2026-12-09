@@ -165,7 +165,7 @@ Typical values:
 - `error:cli_not_found_codex`
 - `error:cli_not_found_gemini`
 - `error:cli_not_found_grok`
-- `success:preflight` (optional preflight handles the job without CLI execution)
+- `success:preflight` (preflight skipped the agent or delivered its result directly)
 - `error:timeout`
 - `error:exit_<code>`
 - `error:exception` (the run raised an exception; see the execution path above)
