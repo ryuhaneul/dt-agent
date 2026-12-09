@@ -357,6 +357,46 @@ class MaintenanceScriptTests(unittest.TestCase):
                 calls[(language, locale)] = [c.split(' CACHEBUST')[0] for c in log]
         self.assertEqual(len({tuple(v) for v in calls.values()}), 1)
 
+    def test_update_record_lives_in_the_git_directory(self):
+        state = self.root / "state"
+        state.mkdir()
+        (state / "tag").write_text("sha256:first\n")
+        (state / "running").write_text("sha256:first\n")
+        (self.bin / "docker").write_text("""#!/bin/sh
+echo "docker $*" >> "$FAKE_LOG"
+if [ "$1" = inspect ]; then
+    case "$*" in
+        *Config.Image*) echo fixture-bot ;;
+        *'{{.Image}}'*) cat "$FAKE_STATE/running" ;;
+    esac
+elif [ "$1" = image ] && [ "$2" = inspect ]; then
+    cat "$FAKE_STATE/tag"
+elif [ "$1" = compose ] && [ "$2" = build ]; then
+    echo sha256:built > "$FAKE_STATE/tag"
+elif [ "$1" = compose ] && [ "$2" = up ]; then
+    cat "$FAKE_STATE/tag" > "$FAKE_STATE/running"
+elif [ "$1" = compose ] && [ "$2" = ps ]; then
+    echo "NAME STATUS fixture-container Up"
+fi
+exit 0
+""")
+        head = self.git("rev-parse", "HEAD", cwd=self.clone).stdout.decode().strip()
+        marker = self.clone / ".git" / "dt-agent-update-built"
+
+        result, log = self.run_script("update.sh", "y\ny\nn\n", language="en", FAKE_STATE=str(state))
+        self.assertEqual(marker.read_text(), f"{head} sha256:built\n")
+        self.assertEqual(self.git("status", "--porcelain", cwd=self.clone).stdout, b"")
+        self.assertIn("The new image is built and the running container is unchanged. "
+                      "Run ./scripts/update.sh v1.0.0 later to swap.", result.stdout)
+
+        result, log = self.run_script("update.sh", "y\n", language="en", FAKE_STATE=str(state))
+        self.assertIn("An image built for this release is not running yet.", result.stdout)
+        self.assertFalse(any(c.startswith("docker compose build") for c in log))
+        self.assertEqual(log, ["docker image inspect fixture-bot --format {{.Id}}",
+                               "docker compose up -d", "docker builder prune -f --filter until=24h",
+                               "docker compose ps"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_update_prunes_build_cache_after_swap(self):
         self.publish()
         result, log = self.run_script('update.sh', 'y\ny\n', language='en')

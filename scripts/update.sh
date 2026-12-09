@@ -16,6 +16,10 @@
 #
 # This script warns if there are in-flight tasks and asks for confirmation
 # before the container swap.
+#
+# A build that ended without a swap is recorded in the Git directory. A later run for the
+# same release offers to swap to that image instead of building again. Run one build or
+# swap command at a time in a checkout.
 
 set -euo pipefail
 
@@ -50,7 +54,9 @@ update_text_en() {
         prompt_proceed) printf '%s' $'Proceed with rebuild and restart? [y/N] ' ;;
         aborted) printf '%s' $'Aborted. Code pulled but container not rebuilt.' ;;
         prompt_swap) printf '%s' $'Swap now? Running work will be interrupted. [y/N] ' ;;
-        aborted_built) printf '%s' $'The new image is built and the running container is unchanged. Run docker compose up -d later to swap.' ;;
+        aborted_built) printf '%s' $'The new image is built and the running container is unchanged. Run ./scripts/update.sh {1} later to swap.' ;;
+        built_waiting) printf '%s' $'An image built for this release is not running yet.' ;;
+        prompt_swap_built) printf '%s' $'Swap to it now without rebuilding? [y/N] ' ;;
         h_building) printf '%s' $'=== Building new image ===' ;;
         h_swapping) printf '%s' $'=== Swapping container ===' ;;
         h_gateway) printf '%s' $'=== Updating web chat gateway ===' ;;
@@ -79,7 +85,9 @@ update_text_de() {
         prompt_proceed) printf '%s' $'Neu bauen und neu starten? [y/N] ' ;;
         aborted) printf '%s' $'Abgebrochen. Code geholt, aber Container nicht neu gebaut.' ;;
         prompt_swap) printf '%s' $'Jetzt austauschen? Laufende Arbeit wird unterbrochen. [y/N] ' ;;
-        aborted_built) printf '%s' $'Das neue Image ist gebaut und der laufende Container bleibt unverändert. Tausche ihn später mit docker compose up -d aus.' ;;
+        aborted_built) printf '%s' $'Das neue Image ist gebaut und der laufende Container bleibt unverändert. Führe später ./scripts/update.sh {1} aus, um ihn auszutauschen.' ;;
+        built_waiting) printf '%s' $'Ein für dieses Release gebautes Image läuft noch nicht.' ;;
+        prompt_swap_built) printf '%s' $'Jetzt ohne Neubau darauf wechseln? [y/N] ' ;;
         h_building) printf '%s' $'=== Neues Image wird gebaut ===' ;;
         h_swapping) printf '%s' $'=== Container wird ausgetauscht ===' ;;
         h_gateway) printf '%s' $'=== Webchat-Gateway wird aktualisiert ===' ;;
@@ -108,7 +116,9 @@ update_text_es() {
         prompt_proceed) printf '%s' $'¿Continuar con la reconstrucción y el reinicio? [y/N] ' ;;
         aborted) printf '%s' $'Cancelado. Código descargado, pero el contenedor no se reconstruyó.' ;;
         prompt_swap) printf '%s' $'¿Sustituir ahora? El trabajo en curso se interrumpirá. [y/N] ' ;;
-        aborted_built) printf '%s' $'La imagen nueva está construida y el contenedor en ejecución sigue igual. Ejecuta docker compose up -d más tarde para sustituirlo.' ;;
+        aborted_built) printf '%s' $'La imagen nueva está construida y el contenedor en ejecución sigue igual. Ejecuta ./scripts/update.sh {1} más tarde para sustituirlo.' ;;
+        built_waiting) printf '%s' $'Una imagen construida para esta versión aún no está en ejecución.' ;;
+        prompt_swap_built) printf '%s' $'¿Sustituir ahora por ella sin reconstruir? [y/N] ' ;;
         h_building) printf '%s' $'=== Construyendo la imagen nueva ===' ;;
         h_swapping) printf '%s' $'=== Sustituyendo el contenedor ===' ;;
         h_gateway) printf '%s' $'=== Actualizando la pasarela del chat web ===' ;;
@@ -137,7 +147,9 @@ update_text_fr() {
         prompt_proceed) printf '%s' $'Reconstruire et redémarrer ? [y/N] ' ;;
         aborted) printf '%s' $'Annulé. Code récupéré mais conteneur non reconstruit.' ;;
         prompt_swap) printf '%s' $'Remplacer maintenant ? Le travail en cours sera interrompu. [y/N] ' ;;
-        aborted_built) printf '%s' $'La nouvelle image est construite et le conteneur en cours reste inchangé. Lance docker compose up -d plus tard pour le remplacer.' ;;
+        aborted_built) printf '%s' $'La nouvelle image est construite et le conteneur en cours reste inchangé. Lance ./scripts/update.sh {1} plus tard pour le remplacer.' ;;
+        built_waiting) printf '%s' $'Une image construite pour cette version n’est pas encore en service.' ;;
+        prompt_swap_built) printf '%s' $'La mettre en service maintenant sans reconstruire ? [y/N] ' ;;
         h_building) printf '%s' $'=== Construction de la nouvelle image ===' ;;
         h_swapping) printf '%s' $'=== Remplacement du conteneur ===' ;;
         h_gateway) printf '%s' $'=== Mise à jour de la passerelle du chat web ===' ;;
@@ -166,7 +178,9 @@ update_text_id() {
         prompt_proceed) printf '%s' $'Lanjutkan bangun ulang dan restart? [y/N] ' ;;
         aborted) printf '%s' $'Dibatalkan. Kode sudah diambil, tetapi kontainer belum dibangun ulang.' ;;
         prompt_swap) printf '%s' $'Ganti sekarang? Pekerjaan yang sedang berjalan akan terputus. [y/N] ' ;;
-        aborted_built) printf '%s' $'Image baru sudah dibangun dan kontainer yang berjalan tetap seperti semula. Jalankan docker compose up -d nanti untuk menggantinya.' ;;
+        aborted_built) printf '%s' $'Image baru sudah dibangun dan kontainer yang berjalan tetap seperti semula. Jalankan ./scripts/update.sh {1} nanti untuk menggantinya.' ;;
+        built_waiting) printf '%s' $'Image yang dibangun untuk rilis ini belum dijalankan.' ;;
+        prompt_swap_built) printf '%s' $'Ganti ke image itu sekarang tanpa membangun ulang? [y/N] ' ;;
         h_building) printf '%s' $'=== Membangun image baru ===' ;;
         h_swapping) printf '%s' $'=== Mengganti kontainer ===' ;;
         h_gateway) printf '%s' $'=== Memperbarui gateway chat web ===' ;;
@@ -195,7 +209,9 @@ update_text_nl() {
         prompt_proceed) printf '%s' $'Doorgaan met opnieuw bouwen en herstarten? [y/N] ' ;;
         aborted) printf '%s' $'Afgebroken. Code opgehaald, maar container niet opnieuw gebouwd.' ;;
         prompt_swap) printf '%s' $'Nu vervangen? Lopend werk wordt onderbroken. [y/N] ' ;;
-        aborted_built) printf '%s' $'Het nieuwe image is gebouwd en de draaiende container blijft ongewijzigd. Voer later docker compose up -d uit om hem te vervangen.' ;;
+        aborted_built) printf '%s' $'Het nieuwe image is gebouwd en de draaiende container blijft ongewijzigd. Voer later ./scripts/update.sh {1} uit om hem te vervangen.' ;;
+        built_waiting) printf '%s' $'Een voor deze release gebouwd image draait nog niet.' ;;
+        prompt_swap_built) printf '%s' $'Nu daarop overschakelen zonder opnieuw te bouwen? [y/N] ' ;;
         h_building) printf '%s' $'=== Nieuw image bouwen ===' ;;
         h_swapping) printf '%s' $'=== Container vervangen ===' ;;
         h_gateway) printf '%s' $'=== Webchatgateway bijwerken ===' ;;
@@ -224,7 +240,9 @@ update_text_pt() {
         prompt_proceed) printf '%s' $'Continuar com a reconstrução e o reinício? [y/N] ' ;;
         aborted) printf '%s' $'Cancelado. Código baixado, mas o contêiner não foi reconstruído.' ;;
         prompt_swap) printf '%s' $'Trocar agora? O trabalho em andamento será interrompido. [y/N] ' ;;
-        aborted_built) printf '%s' $'A nova imagem está construída e o contêiner em execução permanece igual. Execute docker compose up -d mais tarde para trocá-lo.' ;;
+        aborted_built) printf '%s' $'A nova imagem está construída e o contêiner em execução permanece igual. Execute ./scripts/update.sh {1} mais tarde para trocá-lo.' ;;
+        built_waiting) printf '%s' $'Uma imagem construída para esta versão ainda não está em execução.' ;;
+        prompt_swap_built) printf '%s' $'Trocar para ela agora sem reconstruir? [y/N] ' ;;
         h_building) printf '%s' $'=== Construindo a nova imagem ===' ;;
         h_swapping) printf '%s' $'=== Trocando o contêiner ===' ;;
         h_gateway) printf '%s' $'=== Atualizando o gateway do chat web ===' ;;
@@ -253,7 +271,9 @@ update_text_ru() {
         prompt_proceed) printf '%s' $'Продолжить пересборку и перезапуск? [y/N] ' ;;
         aborted) printf '%s' $'Отменено. Код получен, но контейнер не пересобран.' ;;
         prompt_swap) printf '%s' $'Заменить сейчас? Текущая работа будет прервана. [y/N] ' ;;
-        aborted_built) printf '%s' $'Новый образ собран, а работающий контейнер остаётся прежним. Позже выполни docker compose up -d для замены.' ;;
+        aborted_built) printf '%s' $'Новый образ собран, а работающий контейнер остаётся прежним. Позже выполни ./scripts/update.sh {1} для замены.' ;;
+        built_waiting) printf '%s' $'Образ, собранный для этого релиза, ещё не запущен.' ;;
+        prompt_swap_built) printf '%s' $'Заменить на него сейчас без пересборки? [y/N] ' ;;
         h_building) printf '%s' $'=== Сборка нового образа ===' ;;
         h_swapping) printf '%s' $'=== Замена контейнера ===' ;;
         h_gateway) printf '%s' $'=== Обновление шлюза веб-чата ===' ;;
@@ -284,7 +304,9 @@ update_text_ko() {
         prompt_proceed) printf '%s' $'다시 빌드하고 재시작할까요? [y/N] ' ;;
         aborted) printf '%s' $'중단했어요. 코드는 가져왔지만 컨테이너는 다시 빌드하지 않았어요.' ;;
         prompt_swap) printf '%s' $'지금 교체할까요? 진행 중인 작업이 끊겨요 [y/N] ' ;;
-        aborted_built) printf '%s' $'새 이미지는 빌드됐고 실행 중인 컨테이너는 그대로예요. 나중에 docker compose up -d 로 교체하세요.' ;;
+        aborted_built) printf '%s' $'새 이미지는 빌드됐고 실행 중인 컨테이너는 그대로예요. 나중에 ./scripts/update.sh {1} 을 다시 실행해 교체하세요.' ;;
+        built_waiting) printf '%s' $'이 릴리스로 빌드된 이미지가 아직 실행되지 않았어요.' ;;
+        prompt_swap_built) printf '%s' $'다시 빌드하지 않고 지금 그 이미지로 교체할까요? [y/N] ' ;;
         h_building) printf '%s' $'=== 새 이미지 빌드 중 ===' ;;
         h_swapping) printf '%s' $'=== 컨테이너 교체 중 ===' ;;
         h_gateway) printf '%s' $'=== 웹챗 게이트웨이 갱신 중 ===' ;;
@@ -351,6 +373,78 @@ webchat_profile_enabled() {
     ' .env
 }
 
+# ID of the image that the bot container's image name points to now.
+bot_image_id() {
+    local name
+    name=$(docker inspect "$CONTAINER" --format '{{.Config.Image}}' 2>/dev/null) || return 1
+    [[ -n "$name" ]] || return 1
+    docker image inspect "$name" --format '{{.Id}}' 2>/dev/null
+}
+
+built_marker_path() {
+    local git_dir
+    git_dir=$(git rev-parse --git-dir 2>/dev/null) || return 1
+    [[ -n "$git_dir" ]] || return 1
+    printf '%s/dt-agent-update-built' "$git_dir"
+}
+
+# Record the image built from REMOTE. Nothing is recorded when the checkout was not at REMOTE
+# right before the build ($1) or is not now, or when the image cannot be identified.
+record_built_image() {
+    local head image_id marker
+    head=$(git rev-parse HEAD 2>/dev/null) || return 0
+    [[ "$1" == "$REMOTE" && "$head" == "$REMOTE" ]] || return 0
+    image_id=$(bot_image_id) || return 0
+    [[ -n "$image_id" ]] || return 0
+    marker=$(built_marker_path) || return 0
+    printf '%s %s\n' "$REMOTE" "$image_id" > "$marker" || true
+}
+
+# True when the recorded image was built from REMOTE, the bot image name still points to it
+# and the bot container runs another image.
+built_image_waiting() {
+    local marker commit image_id current running
+    marker=$(built_marker_path) || return 1
+    [[ -f "$marker" ]] || return 1
+    read -r commit image_id < "$marker" || return 1
+    [[ "$commit" == "$REMOTE" && -n "$image_id" ]] || return 1
+    current=$(bot_image_id) || return 1
+    [[ "$current" == "$image_id" ]] || return 1
+    running=$(docker inspect "$CONTAINER" --format '{{.Image}}' 2>/dev/null) || return 1
+    [[ -n "$running" && "$running" != "$image_id" ]]
+}
+
+# The steps after a build: swap the containers, refresh the gateway, clean the build cache.
+swap_and_finish() {
+    local gateway_failed=0 status=0
+    echo ""
+    say h_swapping
+    docker compose up -d
+
+    if webchat_profile_enabled; then
+        echo ""
+        say h_gateway
+        if ! python3 scripts/webchat.py up </dev/null; then
+            say_err gateway_failed
+            gateway_failed=1
+        fi
+    fi
+
+    # CACHEBUST rebuilds the CLI layers each time, so their old cache is not reused.
+    # Keep cache used by builds in the last 24 hours; cleanup failure is non-fatal.
+    echo ""
+    say h_cache
+    docker builder prune -f --filter "until=24h" || say_err cache_failed
+
+    echo ""
+    say h_status
+    docker compose ps || status=$?
+    if ((gateway_failed)); then
+        exit 1
+    fi
+    exit "$status"
+}
+
 RELEASE_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+$'
 if (( $# > 1 )) || { (( $# == 1 )) && [[ ! "$1" =~ $RELEASE_PATTERN ]]; }; then
     say_err err_usage
@@ -404,6 +498,21 @@ say target_release "$TARGET"
 
 if [ "$LOCAL" = "$REMOTE" ]; then
     say up_to_date
+    if built_image_waiting; then
+        say built_waiting
+        INFLIGHT_COUNT=$(count_inflight_turns "$DUCTOR_HOME/inflight_turns.json")
+        RUNNING_TASKS=$(count_running_tasks "$DUCTOR_HOME/tasks.json")
+        if [ "$INFLIGHT_COUNT" -gt 0 ]; then
+            say warn_inflight "$INFLIGHT_COUNT"
+        fi
+        if [ "$RUNNING_TASKS" -gt 0 ]; then
+            say warn_tasks "$RUNNING_TASKS"
+        fi
+        read -rp "$(host_text update prompt_swap_built)" yn
+        if [[ "$yn" =~ ^[Yy]$ ]]; then
+            swap_and_finish
+        fi
+    fi
     read -rp "$(host_text update prompt_rebuild)" yn
     [[ "$yn" =~ ^[Yy]$ ]] || exit 0
 else
@@ -447,7 +556,9 @@ fi
 # 3. Build + swap
 echo ""
 say h_building
+HEAD_BEFORE_BUILD=$(git rev-parse HEAD 2>/dev/null) || HEAD_BEFORE_BUILD=""
 docker compose build --pull --build-arg CACHEBUST="$(date +%s)"
+record_built_image "$HEAD_BEFORE_BUILD"
 
 if docker inspect "$CONTAINER" &>/dev/null; then
     INFLIGHT_COUNT=$(count_inflight_turns "$DUCTOR_HOME/inflight_turns.json")
@@ -461,35 +572,8 @@ if docker inspect "$CONTAINER" &>/dev/null; then
             say warn_tasks "$RUNNING_TASKS"
         fi
         read -rp "$(host_text update prompt_swap)" yn
-        [[ "$yn" =~ ^[Yy]$ ]] || { say aborted_built; exit 0; }
+        [[ "$yn" =~ ^[Yy]$ ]] || { say aborted_built "$TARGET"; exit 0; }
     fi
 fi
 
-echo ""
-say h_swapping
-docker compose up -d
-
-gateway_failed=0
-if webchat_profile_enabled; then
-    echo ""
-    say h_gateway
-    if ! python3 scripts/webchat.py up </dev/null; then
-        say_err gateway_failed
-        gateway_failed=1
-    fi
-fi
-
-# CACHEBUST rebuilds the CLI layers each time, so their old cache is not reused.
-# Keep cache used by builds in the last 24 hours; cleanup failure is non-fatal.
-echo ""
-say h_cache
-docker builder prune -f --filter "until=24h" || say_err cache_failed
-
-echo ""
-say h_status
-status=0
-docker compose ps || status=$?
-if ((gateway_failed)); then
-    exit 1
-fi
-exit "$status"
+swap_and_finish
