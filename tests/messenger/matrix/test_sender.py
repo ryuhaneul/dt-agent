@@ -6,6 +6,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
+from ductor_bot.messenger.matrix.formatting import markdown_to_matrix_html
 from ductor_bot.messenger.matrix.sender import (
     MatrixSendOpts,
     _split_text,
@@ -192,6 +195,52 @@ class TestSplitText:
         result = _split_text(plain, html)
         assert len(result) >= 2
 
+    def test_code_block_literals_survive_split(self) -> None:
+        source = "```python\n# literal code\n---\n**bold**\n```\n" + "\n".join(
+            f"plain filler line {i:05d} with some words" for i in range(1500)
+        )
+        result = _split_text(source, "")
+        assert len(result) == 2
+        assert all(literal in result[0][0] for literal in ("# literal code", "---", "**bold**"))
+        assert '<pre><code class="language-python">' in result[0][1]
+        assert all(tag not in html for _, html in result for tag in ("<h1>", "<hr>", "<strong>"))
+
+    def test_split_inside_code_block_closes_and_reopens_fence(self) -> None:
+        code = "\n".join(f"# code {i:05d} ---" for i in range(5000))
+        source = "intro\n```python\n" + code + "\n```\noutro **b**"
+        result = _split_text(source, "")
+        assert len(result) == 2
+        assert result[0][1].endswith("</code></pre>")
+        assert result[1][1].startswith('<pre><code class="language-python">')
+        assert [
+            line for plain, _ in result for line in plain.split("\n") if line.startswith("# code")
+        ] == code.split("\n")
+        assert all("<h1>" not in html for _, html in result)
+        assert "<strong>b</strong>" in result[-1][1]
+
+    def test_chunk_does_not_end_with_opening_fence(self) -> None:
+        source = "x" * 59990 + "\n```py\ncode line\n```\nend"
+        result = _split_text(source, "")
+        assert len(result) == 2
+        assert "<pre>" not in result[0][1]
+        assert result[1][1].startswith('<pre><code class="language-py">')
+
+    def test_oversized_fence_info_is_dropped(self) -> None:
+        source = "```" + "x" * 60000 + "\ncode\n```"
+        assert _split_text(source, "") == [markdown_to_matrix_html("```\ncode\n```")]
+
+    def test_split_keeps_every_line_once(self) -> None:
+        source = "\n".join(f"line {i:05d} of the report" for i in range(3000))
+        result = _split_text(source, "")
+        assert len(result) == 2
+        assert [line for plain, _ in result for line in plain.split("\n")] == source.split("\n")
+
+    def test_split_keeps_blank_lines_at_chunk_boundary(self) -> None:
+        source = "a" * 59986 + "\n**m**\n\n\n" + "z" * 8 + "\n" + "tail" * 30
+        result = _split_text(source, "")
+        assert len(result) == 2
+        assert "m\n\n\nzzzzzzzz" in "\n".join(plain for plain, _ in result)
+
 
 async def test_checked_reports_partial_chunk_failure_and_legacy_returns_last_id(
     monkeypatch,
@@ -215,6 +264,67 @@ async def test_checked_reports_partial_chunk_failure_and_legacy_returns_last_id(
 
     client.room_send.side_effect = responses
     assert await send_rich(client, "!room:test", "three chunks") == "$last"
+
+
+async def test_checked_split_keeps_code_block_literals() -> None:
+    text = "```python\n# literal code\n---\n**bold**\n```\n" + "\n".join(
+        f"plain filler line {i:05d} with some words" for i in range(1500)
+    )
+    client = AsyncMock()
+    client.room_send.return_value = SimpleNamespace(event_id="$event")
+    ok, _ = await send_rich_checked(client, "!room:test", text)
+    assert ok
+    assert client.room_send.await_count == 2
+    content = client.room_send.await_args_list[0].args[2]
+    assert "# literal code" in content["body"]
+    assert '<pre><code class="language-python">' in content["formatted_body"]
+
+
+async def test_checked_split_removes_button_marker_across_lines() -> None:
+    text = "a" * 59986 + "\n[button:foo\nbar]\n" + "b" * 100
+    client = AsyncMock()
+    client.room_send.return_value = SimpleNamespace(event_id="$event")
+    ok, _ = await send_rich_checked(client, "!room:test", text)
+    assert ok
+    assert client.room_send.await_count == 2
+    for call in client.room_send.await_args_list:
+        assert "[button:" not in call.args[2]["body"]
+        assert "bar]" not in call.args[2]["body"]
+
+
+@pytest.mark.parametrize(
+    ("prefix", "expected"),
+    [
+        ("```[but[button:x]ton:y\n# literal\ncode line ]\n```\n", ("literal", "code line ]")),
+        ("see [t]([but[button:x]ton:y) keep this text ] end\n", ("keep this text",)),
+        ("[but[button:x]ton:y] visible\n", ("[button:y] visible",)),
+    ],
+)
+async def test_checked_split_removes_button_markers_once(
+    prefix: str, expected: tuple[str, ...]
+) -> None:
+    text = prefix + "\n".join(
+        f"plain filler line {i:05d} with some words" for i in range(1500)
+    )
+    client = AsyncMock()
+    client.room_send.return_value = SimpleNamespace(event_id="$event")
+    ok, _ = await send_rich_checked(client, "!room:test", text)
+    assert ok
+    assert client.room_send.await_count == 2
+    body = "\n".join(call.args[2]["body"] for call in client.room_send.await_args_list)
+    assert all(value in body for value in expected)
+
+
+async def test_ia_progress_split_keeps_code_block_literals() -> None:
+    text = "```python\n# literal code\n---\n**bold**\n```\n" + "\n".join(
+        f"plain filler line {i:05d} with some words" for i in range(1500)
+    )
+    client = AsyncMock()
+    client.room_send.return_value = SimpleNamespace(event_id="$event")
+    assert await send_rich_checked_progress(client, "!room:test", text) == (True, "$event", 2)
+    content = client.room_send.await_args_list[0].args[2]
+    assert "# literal code" in content["body"]
+    assert '<pre><code class="language-python">' in content["formatted_body"]
 
 
 async def test_ia_progress_stops_at_second_chunk_and_resumes(monkeypatch) -> None:

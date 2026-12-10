@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 # Bump a transport value whenever IA chunk preparation or ordering changes.
-IA_CHUNK_SCHEMES = {"tg": "tg-ia-v6", "mx": "mx-ia-v1", "sl": "sl-ia-v1"}
+IA_CHUNK_SCHEMES = {"tg": "tg-ia-v6", "mx": "mx-ia-v2", "sl": "sl-ia-v1"}
 
 
 DeliveryFailure = Literal["transient", "permanent"]

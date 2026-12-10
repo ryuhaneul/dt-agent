@@ -15,7 +15,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ductor_bot.files.tags import guess_mime, path_from_file_tag
-from ductor_bot.messenger.matrix.formatting import markdown_to_matrix_html
+from ductor_bot.messenger.matrix.formatting import (
+    _convert_markdown,
+    _strip_html,
+    markdown_to_matrix_html,
+    strip_button_markers,
+)
 from ductor_bot.messenger.send_opts import BaseSendOpts
 
 if TYPE_CHECKING:
@@ -28,6 +33,10 @@ logger = logging.getLogger(__name__)
 # content keys, formatting tags).
 _MAX_EVENT_SIZE = 60_000
 _FILE_TAG_RE = re.compile(r"<file:(.*?)>")
+_FENCE = "```"
+# A fence info string longer than this is not a language name; the splitter
+# writes the fence without it.
+_MAX_FENCE_INFO = 100
 
 
 @dataclass
@@ -72,7 +81,7 @@ async def send_rich_checked(
     if cleaned:
         # Split if too large (rare for Matrix)
         chunks = (
-            _split_text(plain, html_body)
+            _split_text(strip_button_markers(cleaned), html_body)
             if len(html_body.encode()) > _MAX_EVENT_SIZE
             else [(plain, html_body)]
         )
@@ -134,7 +143,7 @@ async def send_rich_checked_progress(
     cleaned = _FILE_TAG_RE.sub("", text).strip()
     plain, html_body = markdown_to_matrix_html(cleaned)
     chunks = (
-        _split_text(plain, html_body)
+        _split_text(strip_button_markers(cleaned), html_body)
         if cleaned and len(html_body.encode()) > _MAX_EVENT_SIZE
         else [(plain, html_body)]
         if cleaned
@@ -254,36 +263,72 @@ async def _upload_and_send_file(
     return None
 
 
-def _split_text(plain: str, _html_body: str) -> list[tuple[str, str]]:
-    """Split text into chunks that fit within the Matrix event size limit.
+def _split_text(source: str, _html_body: str) -> list[tuple[str, str]]:
+    """Split Markdown source into chunks that fit within the Matrix event size limit.
 
-    Splits raw plain text by lines and converts each chunk to HTML
-    independently.  Formatting spanning chunk boundaries (e.g. a very
-    long code block) may be disrupted — acceptable for the rare
-    >60 KB case.
+    *source* is the Markdown text with button markers already removed.  It is
+    split by lines and each chunk is converted to HTML once, without removing
+    button markers again, so Markdown characters inside code blocks stay literal.
+    A chunk that ends inside a fenced code block is closed with a fence line, and
+    the next chunk reopens the block with the same language.
 
     *_html_body* is intentionally unused; each chunk is converted
     fresh to guarantee plain/HTML alignment.
     """
-    plain_lines = plain.split("\n")
-
     raw_chunks: list[str] = []
     cur_lines: list[str] = []
     cur_size = 0
+    reopen = ""  # fence line that opens the current code block; "" outside one
+    pending = False  # that fence line is not in a chunk yet
 
-    for line in plain_lines:
-        line_size = len(line.encode()) + 1
-        if cur_size + line_size > _MAX_EVENT_SIZE and cur_lines:
+    for line in source.split("\n"):
+        fence = line.startswith(_FENCE)
+        if fence and not reopen:
+            # Opening fence: written together with the next line, so that no
+            # chunk ends with it.
+            info = line[len(_FENCE) :].strip()
+            reopen = _FENCE + (info if len(info.encode()) <= _MAX_FENCE_INFO else "")
+            pending = True
+            continue
+        closing = fence
+        # The converter ignores the rest of a closing fence line.
+        written = _FENCE if closing else line
+        unit = [reopen, written] if pending else [written]
+        size = sum(len(part.encode()) + 1 for part in unit)
+        open_in_cur = bool(reopen) and not pending
+        # Keep room for the fence that closes a block left open in this chunk.
+        reserve = len(_FENCE) + 1 if reopen and not closing else 0
+        if (
+            cur_lines
+            and not (closing and open_in_cur)
+            and cur_size + size + reserve > _MAX_EVENT_SIZE
+        ):
+            if open_in_cur:
+                cur_lines.append(_FENCE)
+                unit.insert(0, reopen)
+                size += len(reopen.encode()) + 1
             raw_chunks.append("\n".join(cur_lines))
             cur_lines = []
             cur_size = 0
-        cur_lines.append(line)
-        cur_size += line_size
+        cur_lines.extend(unit)
+        cur_size += size
+        pending = False
+        if closing:
+            reopen = ""
 
+    if pending:
+        # The text ends with an opening fence.
+        if cur_lines and cur_size + len(reopen.encode()) + 1 > _MAX_EVENT_SIZE:
+            raw_chunks.append("\n".join(cur_lines))
+            cur_lines = []
+        cur_lines.append(reopen)
     if cur_lines:
         raw_chunks.append("\n".join(cur_lines))
 
     if not raw_chunks:
         return [("", "")]
 
-    return [markdown_to_matrix_html(chunk) for chunk in raw_chunks]
+    # Button markers are already removed; removing them again would also remove
+    # text that only looks like a marker once the first removal is done.
+    converted = [_convert_markdown(chunk) for chunk in raw_chunks]
+    return [(_strip_html(formatted), formatted) for formatted in converted]
