@@ -773,6 +773,39 @@ async def test_active_login_and_turn_share_slot_but_refuse_deletion(paths, manag
     assert not directory.exists()
 
 
+async def test_finished_login_allows_immediate_slot_deletion(paths, manager_factory):
+    from ductor_bot.cli.claude_slots import remove
+
+    directory = paths.ductor_home / ".cli-auth" / "claude-existing"
+    directory.mkdir()
+    manager, record = manager_factory("wait")
+    job = manager.start("claude", OWNER, slot=directory.name)
+    await until(record.exists)
+    manager.cancel(job, OWNER)
+    async with asyncio.timeout(5):
+        while manager.get(job, OWNER)["state"] == "running":
+            await asyncio.sleep(0)
+    assert manager.get(job, OWNER)["state"] == "cancelled"
+    remove(paths.ductor_home, directory.name)
+    assert not directory.exists()
+
+
+async def test_login_cancelled_before_start_releases_slot(paths, manager_factory):
+    from ductor_bot.cli.claude_slots import remove
+
+    directory = paths.ductor_home / ".cli-auth" / "claude-existing"
+    directory.mkdir()
+    manager, record = manager_factory()
+    job = manager.start("claude", OWNER, slot=directory.name)
+    task = manager._jobs[job].task
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not record.exists()
+    remove(paths.ductor_home, directory.name)
+    assert not directory.exists()
+
+
 async def slot_mutation_payload(client, slot):
     listing = await client.get(f"{_PREFIX}/cli-login/status", headers=cli_headers())
     assert listing.status == 200

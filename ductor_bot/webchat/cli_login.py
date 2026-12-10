@@ -165,6 +165,7 @@ class _Job:
     stop_state: Literal["cancelled", "timed_out"] | None = None
     task: asyncio.Task[None] | None = field(default=None, repr=False)
     decision_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    reservation: contextlib.ExitStack | None = None
 
     def append(self, data: bytes) -> None:
         text = self.parser.feed(data)
@@ -315,6 +316,7 @@ class CliLoginManager:
             self._active = job.id
             job.task = asyncio.create_task(self._run(job), name="cli-login")
             held = reservation.pop_all()
+            job.reservation = held
             job.task.add_done_callback(lambda _task: held.close())
 
     def get(self, job_id: str, owner: str, *, after: int = 0) -> dict[str, object]:
@@ -593,6 +595,8 @@ class CliLoginManager:
                 except Exception:
                     job.state = "failed"
                     job.reason = "slot_finalize_failed"
+            if job.reservation is not None:
+                job.reservation.close()
             job.finished = self._clock()
             if self._active == job.id:
                 self._active = None
