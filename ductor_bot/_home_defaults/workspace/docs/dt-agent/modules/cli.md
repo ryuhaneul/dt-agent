@@ -148,7 +148,7 @@ Recovery triggers handled in orchestrator flows:
 - SIGKILL termination (`returncode == -SIGKILL`)
 - invalid resumed session (`"invalid session"` / `"session not found"` from provider CLI)
 
-The response models and final stream events carry optional `exit_after_answer` metadata when a CLI reports a final answer without an error flag but the process exits with a positive integer code. It contains the exit code and the untruncated answer, which may be empty. It is absent for exit code zero, signal termination, timeouts, stale-process cleanup, error-marked results, or output without a final answer. Background tasks use this metadata for failure classification. Normal chat, foreground named sessions, the heartbeat and inter-agent requests read it as described in orchestrator.md; background named sessions and session injection do not yet.
+The response models and final stream events carry optional `exit_after_answer` metadata when a CLI reports a final answer without an error flag but the process exits with a positive integer code. It contains the exit code and the untruncated answer, which may be empty. It is absent for exit code zero, signal termination, timeouts, stale-process cleanup, error-marked results, or output without a final answer. Background tasks use this metadata for failure classification. Normal chat, foreground named sessions, the heartbeat and inter-agent requests read it as described in orchestrator.md, and background named sessions as described in background.md; session injection does not yet.
 
 ## Provider specifics
 

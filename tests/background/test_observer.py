@@ -13,10 +13,11 @@ import pytest
 from ductor_bot.background.models import BackgroundResult, BackgroundSubmit
 from ductor_bot.background.observer import MAX_TASKS_PER_CHAT, BackgroundObserver
 from ductor_bot.cli.param_resolver import TaskExecutionConfig
-from ductor_bot.cli.types import AgentResponse
+from ductor_bot.cli.types import AgentResponse, ExitAfterAnswer
 from ductor_bot.config import AgentConfig
 from ductor_bot.cron.execution import OneShotExecutionResult
 from ductor_bot.infra.task_runner import TaskResult
+from ductor_bot.text.response_format import exit_after_answer_notice
 from ductor_bot.workspace.paths import DuctorPaths
 
 
@@ -376,3 +377,142 @@ async def test_named_session_keeps_topic_and_transport_for_cli_env(tmp_path: Pat
     assert (env["DUCTOR_CHAT_ID"], env["DUCTOR_TOPIC_ID"], env["DUCTOR_TRANSPORT"]) == (
         "-100123", "8", "mx",
     )
+
+
+class TestNamedSessionExitAfterAnswer:
+    @pytest.mark.parametrize(
+        ("response", "status", "expected"),
+        [
+            (AgentResponse(result="answer", session_id="s1"), "ok", "answer"),
+            (AgentResponse(result="fatal", session_id="s1", is_error=True), "error:cli", "fatal"),
+            (
+                AgentResponse(result="", session_id="s1", is_error=True, timed_out=True),
+                "error:timeout",
+                "",
+            ),
+        ],
+        ids=["success", "error", "timeout"],
+    )
+    async def test_without_metadata(
+        self, observer: BackgroundObserver, response: AgentResponse, status: str, expected: str
+    ) -> None:
+        cli = MagicMock()
+        cli.execute = AsyncMock(return_value=response)
+        object.__setattr__(observer, "_cli_service", cli)
+        handler = AsyncMock()
+        observer.set_result_handler(handler)
+        observer.submit(
+            BackgroundSubmit(
+                chat_id=1, prompt="hi", message_id=1, thread_id=None, session_name="work"
+            ),
+            _make_exec_config(),
+        )
+        await asyncio.sleep(0.05)
+
+        handler.assert_awaited_once()
+        result: BackgroundResult = handler.call_args[0][0]
+        assert (result.status, result.result_text, result.session_id) == (status, expected, "s1")
+
+    @pytest.mark.parametrize(
+        ("response", "status", "expected"),
+        [
+            (
+                AgentResponse(
+                    result="answer", session_id="s1", exit_after_answer=ExitAfterAnswer(1, "answer")
+                ),
+                "ok",
+                "answer\n\n" + exit_after_answer_notice(1),
+            ),
+            (
+                AgentResponse(
+                    result="fatal: something broke",
+                    session_id="s1",
+                    is_error=True,
+                    exit_after_answer=ExitAfterAnswer(143, "answer"),
+                ),
+                "ok",
+                "answer\n\n" + exit_after_answer_notice(143),
+            ),
+            (
+                AgentResponse(result="", session_id="s1", exit_after_answer=ExitAfterAnswer(1, "")),
+                "ok",
+                exit_after_answer_notice(1),
+            ),
+            (
+                AgentResponse(
+                    result="  \n", session_id="s1", exit_after_answer=ExitAfterAnswer(1, "  \n")
+                ),
+                "ok",
+                exit_after_answer_notice(1),
+            ),
+            (
+                AgentResponse(
+                    result="fatal",
+                    session_id="s1",
+                    is_error=True,
+                    exit_after_answer=ExitAfterAnswer(1, ""),
+                ),
+                "error:cli",
+                "fatal",
+            ),
+        ],
+        ids=["answer", "error_answer", "empty", "whitespace", "error_empty"],
+    )
+    async def test_with_metadata(
+        self, observer: BackgroundObserver, response: AgentResponse, status: str, expected: str
+    ) -> None:
+        cli = MagicMock()
+        cli.execute = AsyncMock(return_value=response)
+        object.__setattr__(observer, "_cli_service", cli)
+        handler = AsyncMock()
+        observer.set_result_handler(handler)
+        observer.submit(
+            BackgroundSubmit(
+                chat_id=1, prompt="hi", message_id=1, thread_id=None, session_name="work"
+            ),
+            _make_exec_config(),
+        )
+        await asyncio.sleep(0.05)
+
+        handler.assert_awaited_once()
+        result: BackgroundResult = handler.call_args[0][0]
+        assert (result.status, result.result_text, result.session_id) == (status, expected, "s1")
+
+    @pytest.mark.parametrize(
+        ("code", "is_error", "text"),
+        [(1, False, "answer"), (143, True, "fatal: something broke")],
+        ids=["success", "error"],
+    )
+    async def test_stores_and_delivers_once(
+        self, observer: BackgroundObserver, code: int, is_error: bool, text: str
+    ) -> None:
+        cli = MagicMock()
+        cli.execute = AsyncMock(
+            return_value=AgentResponse(
+                result=text,
+                session_id="s1",
+                is_error=is_error,
+                exit_after_answer=ExitAfterAnswer(code, "answer"),
+            )
+        )
+        object.__setattr__(observer, "_cli_service", cli)
+        sessions = MagicMock()
+        observer.set_sessions(sessions)
+        handler = AsyncMock()
+        observer.set_result_handler(handler)
+        observer.submit(
+            BackgroundSubmit(
+                chat_id=1, prompt="hi", message_id=1, thread_id=None, session_name="work"
+            ),
+            _make_exec_config(),
+        )
+        await asyncio.sleep(0.05)
+
+        sessions.update_after_response.assert_called_once_with(1, "work", "s1")
+        handler.assert_awaited_once()
+        result: BackgroundResult = handler.call_args[0][0]
+        assert (result.status, result.result_text, result.session_id) == (
+            "ok",
+            "answer\n\n" + exit_after_answer_notice(code),
+            "s1",
+        )

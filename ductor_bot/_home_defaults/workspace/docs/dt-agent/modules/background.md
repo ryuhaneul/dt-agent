@@ -48,6 +48,8 @@ Common statuses:
 - `error:timeout`, `error:cli`, `error:internal`, `error:cli_not_found`
 - `aborted`
 
+A named-session run that reports an answer and then exits with a positive code (`exit_after_answer`, see cli.md) is delivered as `ok`, with the answer, a blank line, and the exit notice (`session.exit_after_answer`). If the answer is empty or whitespace-only, only the notice is delivered, except that an error-marked empty answer remains `error:cli`. The notice is included in the same message as the answer (foreground turns use a separate message).
+
 ## Wiring
 
 - observer is created by `ObserverManager.init_task_observers(...)`

@@ -17,6 +17,7 @@ from ductor_bot.infra.input_context import add_input_wait, current_input_context
 from ductor_bot.infra.task_runner import TaskRunOptions, run_oneshot_task
 from ductor_bot.multiagent.session_gate import GateCancelled
 from ductor_bot.session.key import SessionKey
+from ductor_bot.text.response_format import exit_after_answer_notice
 from ductor_bot.workspace.loader import build_appended_files_block
 
 if TYPE_CHECKING:
@@ -350,18 +351,27 @@ class BackgroundObserver:
             )
             response = await self._cli_service.execute(request)
 
-            status = "ok"
-            if response.is_error:
-                status = "error:cli"
-                if response.timed_out:
-                    status = "error:timeout"
+            ea = response.exit_after_answer
+            if ea is not None and (ea.answer.strip() or not response.is_error):
+                # The CLI reported its answer and then exited non-zero: deliver the answer
+                # (when there is one) and the exit notice as one completed result.
+                status = "ok"
+                notice = exit_after_answer_notice(ea.code)
+                result_text = f"{ea.answer}\n\n{notice}" if ea.answer.strip() else notice
+            else:
+                status = "ok"
+                if response.is_error:
+                    status = "error:cli"
+                    if response.timed_out:
+                        status = "error:timeout"
+                result_text = response.result or ""
 
             await self._finish_session_task(
                 bg_task,
                 _make_result(
                     bg_task,
                     t0,
-                    result_text=response.result or "",
+                    result_text=result_text,
                     status=status,
                     session_name=bg_task.session_name,
                     session_id=response.session_id or "",
