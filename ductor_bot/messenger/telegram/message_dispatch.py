@@ -435,7 +435,12 @@ async def run_streaming_message(  # noqa: C901, PLR0915
             editor.has_content,
         )
 
-        if result.stream_fallback or not streamed_text_sent or not editor.has_content:
+        if (
+            result.stream_fallback
+            or not streamed_text_sent
+            or not editor.has_content
+            or result.error_reply
+        ):
             await send_rich(
                 dispatch.bot,
                 dispatch.key.chat_id,

@@ -1328,3 +1328,17 @@ async def test_timezone_only_reload_updates_slot_reset_time(workspace, tmp_path,
         assert datetime.fromtimestamp(
             SlotRegistry(state).load().cooldowns["claude-a"], UTC
         ) == datetime(2099, 10, 16, hour, 30, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("exc_class", [CLIError, RuntimeError])
+async def test_streaming_internal_error_reply(
+    orch: Orchestrator, exc_class: type[Exception]
+) -> None:
+    object.__setattr__(
+        orch._cli_service,
+        "execute_streaming",
+        AsyncMock(side_effect=exc_class("streaming failure")),
+    )
+    result = await orch.handle_message_streaming(SessionKey(chat_id=1), "Hello")
+    assert result.text == t("error.internal")
+    assert result.error_reply is True

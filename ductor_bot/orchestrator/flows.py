@@ -306,6 +306,7 @@ async def _reset_on_error(
     logger.warning("Session error preserved model=%s provider=%s", model_name, provider_name)
     return OrchestratorResult(
         text=session_error_text(model_name, cli_detail),
+        error_reply=True,
     )
 
 
@@ -340,7 +341,7 @@ async def _handle_timeout(
 
     timeout_s = request.timeout_seconds or 0
     logger.warning("Session timed out after %.0fs model=%s", timeout_s, model_name)
-    return OrchestratorResult(text=timeout_error_text(model_name, timeout_s))
+    return OrchestratorResult(text=timeout_error_text(model_name, timeout_s), error_reply=True)
 
 
 def _sigkill_user_msg() -> str:
@@ -494,7 +495,7 @@ async def _maybe_recover_session(  # noqa: PLR0913, PLR0917 -- keeps the existin
     failed_result: OrchestratorResult | None = None
     if _is_invalid_session(response):
         logger.error("Session recovery failed on retry for chat_id=%s", key.chat_id)
-        failed_result = OrchestratorResult(text=_session_recovery_failed_msg())
+        failed_result = OrchestratorResult(text=_session_recovery_failed_msg(), error_reply=True)
     return _RecoveryOutcome(
         request=request,
         session=session,
@@ -1259,7 +1260,8 @@ async def _named_streaming_turn(  # noqa: PLR0913
         shown = _shown_response(response)
         if shown.is_error:
             return OrchestratorResult(
-                text=f"{tag}{t('error.generic', detail=show_cli_error(response.result[:500]))}"
+                text=f"{tag}{t('error.generic', detail=show_cli_error(response.result[:500]))}",
+                error_reply=True,
             )
 
         orch._named_sessions.update_after_response(

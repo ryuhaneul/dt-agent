@@ -215,6 +215,7 @@ async def run_turn(root, path, exit_notice, failure="none"):
         text=ANSWER,
         exit_notice=exit_notice,
         stream_fallback=False,
+        error_reply=False,
         model_name=None,
         buttons=None,
         _chat_log_entry_id=None,

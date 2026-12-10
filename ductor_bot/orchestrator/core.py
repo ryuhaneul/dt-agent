@@ -473,12 +473,12 @@ class Orchestrator:
         ):
             logger.exception("Domain error in handle_message")
             status = "error"
-            result = OrchestratorResult(text=t("error.internal"))
+            result = OrchestratorResult(text=t("error.internal"), error_reply=True)
             return result
         except (OSError, RuntimeError, ValueError, TypeError, KeyError):
             logger.exception("Unexpected error in handle_message")
             status = "error"
-            result = OrchestratorResult(text=t("error.internal"))
+            result = OrchestratorResult(text=t("error.internal"), error_reply=True)
             return result
         else:
             return result

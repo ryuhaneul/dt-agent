@@ -1224,3 +1224,42 @@ async def test_blank_exit_after_answer_preserves_foreground_error(
     assert actual == baseline
     assert actual[0]["exit_notice"] == ""
     assert actual[1] == (2 if not named and raw.startswith("No conversation") else 1)
+
+
+@pytest.mark.parametrize(
+    "outcome", ["error", "timeout", "recovery", "sigkill", "exit_after_answer"]
+)
+async def test_normal_streaming_error_reply(orch: Orchestrator, outcome: str) -> None:
+    responses = {
+        "error": _mock_response(is_error=True, result="Stream failed"),
+        "timeout": _mock_response(is_error=True, timed_out=True, result=""),
+        "recovery": _mock_response(
+            is_error=True, result="Invalid session ID: session not found", returncode=1
+        ),
+        "sigkill": _mock_response(is_error=True, result="killed", returncode=-9),
+        "exit_after_answer": _mock_response(
+            is_error=True, result="Diagnostic", exit_after_answer=ExitAfterAnswer(7, "Answer")
+        ),
+    }
+    orch._cli_service.execute_streaming = AsyncMock(return_value=responses[outcome])
+    orch._process_registry.kill_by_chat_topic = AsyncMock(return_value=0)
+    result = await normal_streaming(orch, SessionKey(chat_id=1), "Hello")
+    assert result.error_reply is (outcome in {"error", "timeout", "recovery"})
+    assert result.stream_fallback is (outcome == "sigkill")
+    assert bool(result.exit_notice) is (outcome == "exit_after_answer")
+
+
+@pytest.mark.parametrize("exit_after_answer", [False, True])
+async def test_named_streaming_error_reply(orch: Orchestrator, exit_after_answer: bool) -> None:
+    key = SessionKey(chat_id=1)
+    ns = orch._named_sessions.create(1, "claude", "opus", "Setup")
+    orch._named_sessions.update_after_response(1, ns.name, "old-session")
+    response = _mock_response(
+        is_error=True,
+        result="Diagnostic",
+        exit_after_answer=ExitAfterAnswer(7, "Answer") if exit_after_answer else None,
+    )
+    orch._cli_service.execute_streaming = AsyncMock(return_value=response)
+    result = await named_session_streaming(orch, key, ns.name, "Hello")
+    assert result.error_reply is not exit_after_answer
+    assert bool(result.exit_notice) is exit_after_answer

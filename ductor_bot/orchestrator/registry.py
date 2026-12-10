@@ -30,6 +30,7 @@ class OrchestratorResult(BaseModel):
 
     text: str
     stream_fallback: bool = False
+    error_reply: bool = False
     exit_notice: str = ""
     buttons: ButtonGrid | None = None
     model_name: str | None = None

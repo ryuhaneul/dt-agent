@@ -274,3 +274,85 @@ async def test_streaming_tool_progress_can_be_disabled() -> None:
         await run_streaming_message(dispatch)
 
     editor.append_tool.assert_not_awaited()
+
+
+@pytest.mark.parametrize("append_mode", [False, True], ids=["edit", "append"])
+@pytest.mark.parametrize(
+    ("named", "outcome"),
+    [
+        (False, "error"),
+        (True, "error"),
+        (False, "success"),
+        (True, "success"),
+        (False, "empty_error"),
+        (True, "empty_error"),
+        (False, "sigkill"),
+        (False, "exit_after_answer"),
+        (True, "exit_after_answer"),
+    ],
+)
+async def test_streaming_final_delivery(append_mode: bool, named: bool, outcome: str) -> None:
+    from ductor_bot.config import StreamingConfig
+
+    bot = _make_bot()
+    sent = MagicMock(message_id=123)
+    bot.send_message = AsyncMock(return_value=sent)
+    bot.edit_message_text = AsyncMock(return_value=sent)
+    message = MagicMock(message_id=55)
+    message.answer = AsyncMock(return_value=sent)
+    orch = MagicMock()
+    tag = "**[named | claude]**\n" if named else ""
+    streamed = outcome != "empty_error"
+    error = outcome in {"error", "empty_error"}
+    fallback = outcome == "sigkill"
+    notice = "CLI exited after answer" if outcome == "exit_after_answer" else ""
+    text = tag + ("Error details" if error or fallback else "Answer")
+
+    async def handle_streaming(*_args, **kwargs):
+        if streamed:
+            await kwargs["on_text_delta"](tag + "Answer")
+            await kwargs["on_tool_activity"]("Read")
+            message.answer.assert_awaited_once()
+        return OrchestratorResult(
+            text=text, error_reply=error, stream_fallback=fallback, exit_notice=notice
+        )
+
+    orch.handle_message_streaming = AsyncMock(side_effect=handle_streaming)
+    dispatch = StreamingDispatch(
+        bot=bot,
+        orchestrator=orch,
+        message=message,
+        key=SessionKey(chat_id=1),
+        text="@named hello" if named else "hello",
+        streaming_cfg=StreamingConfig(append_mode=append_mode, show_tool_progress=False),
+        allowed_roots=[Path("/tmp")],
+    )
+
+    with (
+        patch(
+            "ductor_bot.messenger.telegram.message_dispatch.send_rich",
+            new_callable=AsyncMock,
+        ) as send_rich_mock,
+        patch(
+            "ductor_bot.messenger.telegram.message_dispatch.send_files_from_text",
+            new_callable=AsyncMock,
+        ) as send_files_mock,
+        patch(
+            "ductor_bot.messenger.telegram.message_dispatch.send_exit_notice",
+            new_callable=AsyncMock,
+        ) as send_notice_mock,
+        patch("ductor_bot.messenger.telegram.message_dispatch.TypingContext") as typing_ctx,
+    ):
+        typing_ctx.return_value.__aenter__ = AsyncMock()
+        typing_ctx.return_value.__aexit__ = AsyncMock()
+        assert await run_streaming_message(dispatch) == text
+
+    if error or fallback:
+        send_rich_mock.assert_awaited_once()
+        assert send_rich_mock.await_args.args[2] == text
+        send_files_mock.assert_not_awaited()
+    else:
+        send_rich_mock.assert_not_awaited()
+        send_files_mock.assert_awaited_once()
+        assert send_files_mock.await_args.args[2] == text
+    send_notice_mock.assert_awaited_once_with(bot, 1, notice, thread_id=None)
