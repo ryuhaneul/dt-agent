@@ -1168,3 +1168,116 @@ async def test_rich_snapshot_uses_the_keyboard_attachment_response():
     observer = AsyncMock()
     await send_rich(bot, 1, "Before [button:Yes]", SendRichOpts(on_keyboard=observer))
     assert observer.await_args.args[2] == "<b>Actual at attachment</b>"
+
+
+@pytest.mark.parametrize("style", ["quote", "bold"])
+async def test_ordered_html_chunks_keep_tail_formatted(style: str) -> None:
+    import re
+    from xml.etree import ElementTree as ET
+
+    from aiogram.enums import ParseMode
+
+    from ductor_bot.messenger.telegram.sender import _send_text_chunks
+
+    rows = [f"row-{i:03d} " + "X" * 60 for i in range(80)]
+    body = (
+        "\n".join("> " + row for row in rows) if style == "quote" else "**" + "\n".join(rows) + "**"
+    )
+    delivered = []
+    rejected = []
+
+    async def send(**kwargs):
+        assert len(kwargs["text"]) <= 4096
+        if kwargs["parse_mode"] == ParseMode.HTML:
+            try:
+                ET.fromstring(f"<root>{kwargs['text']}</root>")  # noqa: S314 - fixed test input
+            except ET.ParseError as exc:
+                rejected.append(kwargs["text"])
+                raise TelegramBadRequest(MagicMock(), "bad HTML") from exc
+        delivered.append(kwargs)
+        return SimpleNamespace(message_id=len(delivered))
+
+    bot = MagicMock()
+    bot.send_message = AsyncMock(side_effect=send)
+    _, ok = await _send_text_chunks(bot, 1, f"INTRO\n\n{body}\n\n**TAIL**")
+    assert ok
+    assert not rejected
+    assert delivered[-1]["text"] == "<b>TAIL</b>"
+    assert all(item["parse_mode"] == ParseMode.HTML for item in delivered)
+    combined = "".join(item["text"] for item in delivered)
+    assert re.findall(r"row-\d{3}", combined) == [f"row-{i:03d}" for i in range(80)]
+    visible_rows = [
+        line
+        for item in delivered[1:-1]
+        for line in re.sub(r"<[^>]+>", "", item["text"]).splitlines()
+        if line
+    ]
+    assert visible_rows == rows
+
+
+async def test_plain_fallback_does_not_duplicate_literal_tags() -> None:
+    from ductor_bot.messenger.telegram.sender import _send_text_chunks
+
+    text = "<b>" + "X" * 5000 + "</b>"
+    bot = MagicMock()
+    bot.send_message = AsyncMock(
+        side_effect=[TelegramBadRequest(MagicMock(), "bad HTML"), *[MagicMock()] * 5]
+    )
+    _, ok = await _send_text_chunks(bot, 1, text)
+    assert ok
+    plain = [
+        call.kwargs["text"]
+        for call in bot.send_message.await_args_list
+        if call.kwargs["parse_mode"] is None
+    ]
+    assert "".join(plain).replace("\n", "") == text
+    assert all(len(chunk) <= 4096 for chunk in plain)
+
+
+@pytest.mark.parametrize(
+    ("body", "visible_body"),
+    [
+        ("```\n" + "X" * 4091 + "\n```", "X" * 4091),
+        ("**outer *inner** after*\n" + "X" * 5000, "outer inner after" + "X" * 5000),
+        ("[link](https://example.com/" + "X" * 5000 + ")", "link"),
+    ],
+    ids=["code-boundary", "malformed-overlap", "oversized-link"],
+)
+async def test_boundary_fallback_keeps_tail_html(body: str, visible_body: str) -> None:
+    from xml.etree import ElementTree as ET
+
+    from aiogram.enums import ParseMode
+
+    from ductor_bot.messenger.telegram.sender import _send_text_chunks
+
+    delivered = []
+    rejected = []
+
+    async def send(**kwargs):
+        text = kwargs["text"]
+        assert len(text) <= 4096
+        if kwargs["parse_mode"] == ParseMode.HTML:
+            try:
+                visible = "".join(ET.fromstring(f"<root>{text}</root>").itertext())  # noqa: S314
+            except ET.ParseError as exc:
+                rejected.append(text)
+                raise TelegramBadRequest(MagicMock(), "bad HTML") from exc
+            if not visible:
+                rejected.append(text)
+                raise TelegramBadRequest(MagicMock(), "empty HTML")
+        else:
+            visible = text
+        delivered.append((visible, kwargs))
+        return SimpleNamespace(message_id=len(delivered))
+
+    bot = MagicMock()
+    bot.send_message = AsyncMock(side_effect=send)
+    _, ok = await _send_text_chunks(bot, 1, f"INTRO\n\n{body}\n\n**TAIL**")
+    assert ok
+    assert not rejected
+    assert all(visible for visible, _ in delivered)
+    assert "".join(visible for visible, _ in delivered).replace("\n", "") == (
+        "INTRO" + visible_body + "TAIL"
+    )
+    assert delivered[-1][1]["text"] == "<b>TAIL</b>"
+    assert delivered[-1][1]["parse_mode"] == ParseMode.HTML

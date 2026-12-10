@@ -498,3 +498,52 @@ async def test_finalize_sends_the_completion_summary_in_the_current_language() -
     finally:
         init("en")
     assert re.fullmatch(r"✓ 완료 · \d+\.\d초", bot.send_message.call_args.kwargs["text"])
+
+
+@pytest.mark.parametrize("active", [False, True])
+async def test_overflow_preserves_all_rows_and_last_active_message(active: bool) -> None:
+    import re
+
+    from ductor_bot.messenger.telegram.formatting import markdown_to_telegram_html
+
+    bot, editor = _make_editor()
+    messages: dict[int, str] = {}
+
+    async def send(**kwargs):
+        msg = MagicMock(spec=Message)
+        msg.message_id = len(messages) + 1
+        messages[msg.message_id] = kwargs["text"]
+        return msg
+
+    async def edit(**kwargs):
+        messages[kwargs["message_id"]] = kwargs["text"]
+
+    bot.send_message = AsyncMock(side_effect=send)
+    bot.edit_message_text = AsyncMock(side_effect=edit)
+    bot.edit_message_reply_markup = AsyncMock()
+    rows = [f"row-{i:03d} " + "X" * 60 for i in range(250)]
+    body = "\n".join("- " + row for row in rows)
+    text = f"INTRO\n\n{body}\n\n**TAIL**"
+    if active:
+        await editor.append_text("INTRO")
+        await editor.append_text(text.removeprefix("INTRO"))
+    else:
+        await editor.append_text(text)
+
+    assert re.findall(r"row-\d{3}", "".join(messages.values())) == [
+        f"row-{i:03d}" for i in range(250)
+    ]
+    assert "".join(messages.values()).replace("\n", "") == markdown_to_telegram_html(text).replace(
+        "\n", ""
+    )
+    assert list(messages.values())[-1] == "<b>TAIL</b>"
+    previous = list(messages.values())[:-1]
+    await editor.append_text("AFTER")
+    active_id = len(messages)
+    await editor.finalize(text + "AFTER\n\n[button:Continue]")
+    assert list(messages.values())[:-2] == previous
+    assert messages[active_id] == "<b>TAIL</b>\n\nAFTER"
+    assert "Done" in messages[active_id + 1]
+    assert all(len(message) <= 4096 for message in messages.values())
+    bot.edit_message_reply_markup.assert_awaited_once()
+    assert bot.edit_message_reply_markup.await_args.kwargs["message_id"] == active_id

@@ -327,7 +327,10 @@ class EditStreamEditor:
         if self._s.tool_tracker.has_entries:
             self._flush_tool_segment()
 
-        remaining = "\n\n".join(chunks[1:])
+        for chunk in chunks[1:-1]:
+            await self._create_message(chunk)
+
+        remaining = chunks[-1]
 
         # Discard the old unsealed segments and indicators, replace with the remaining HTML
         self._s.segments = self._s.segments[: self._s.sealed_segment_idx]

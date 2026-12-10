@@ -162,13 +162,19 @@ def markdown_to_telegram_html(text: str) -> str:
     return text
 
 
-def _accumulate_parts(
-    parts: list[str], separator: str, max_len: int
-) -> tuple[list[str], list[str]]:
-    """Accumulate text parts into chunks, splitting at *separator* boundaries."""
+def _accumulate_parts(text: str, separator: str, max_len: int, *, html: bool) -> list[str]:
+    """Accumulate parts in order, leaving long single lines for hard splitting."""
+    parts: list[str] = []
+    start = 0
+    pattern = r"</?[a-zA-Z][^>]*>|" + separator if html else separator
+    for match in re.finditer(pattern, text):
+        if match.group() == separator:
+            parts.append(text[start : match.start()])
+            start = match.end()
+    parts.append(text[start:])
+
     chunks: list[str] = []
     current = ""
-    oversized: list[str] = []
 
     for part in parts:
         candidate = f"{current}{separator}{part}" if current else part
@@ -180,30 +186,192 @@ def _accumulate_parts(
             current = ""
         if len(part) <= max_len:
             current = part
+        elif separator == "\n\n":
+            chunks.extend(_accumulate_parts(part, "\n", max_len, html=html))
         else:
-            oversized.append(part)
+            chunks.append(part)
 
     if current:
         chunks.append(current)
-    return chunks, oversized
+    return chunks
 
 
-def split_html_message(text: str, max_len: int = TELEGRAM_MSG_LIMIT) -> list[str]:
-    """Split an HTML message into chunks that fit Telegram's limit.
+def _join_spanning_chunks(text: str, chunks: list[str]) -> list[str]:
+    """Keep adjoining raw chunks together while markup spans their boundary."""
+    joined: list[str] = []
+    depth = 0
+    start = end = 0
+    for chunk in chunks:
+        offset = text.index(chunk, end)
+        if not depth:
+            start = offset
+        end = offset + len(chunk)
+        for tag in re.findall(r"</?[a-zA-Z][^>]*>", chunk):
+            depth = max(0, depth + (-1 if tag.startswith("</") else 1))
+        if not depth:
+            joined.append(text[start:end])
+    if depth:
+        joined.append(text[start:end])
+    return joined
 
-    Splits on paragraph boundaries (double newline) first, then single
-    newlines, then hard character splits as a last resort.
+
+def _append_visible_chunk(
+    result: list[str], rendered: str, original: str = "", *, max_len: int
+) -> None:
+    """Skip synthetic markup-only chunks and attach whitespace where possible."""
+    visible = re.sub(r"<[^>]+>", "", rendered)
+    if rendered == original or visible.strip():
+        result.append(rendered)
+    elif visible:
+        if result and len(result[-1]) + len(rendered) <= max_len:
+            result[-1] += rendered
+        else:
+            # A whitespace run may itself exceed the available message space.
+            # Preserve it rather than silently losing source characters.
+            result.append(rendered)
+
+
+def _choose_split(
+    current: str,
+    piece: str,
+    budget: int,
+    hard: tuple[int, str, str],
+    alternatives: tuple[tuple[int, str, str] | None, tuple[int, str, str] | None],
+) -> tuple[int, str, str]:
+    """Prefer a line break without leaving either side whitespace-only."""
+    for boundary in (alternatives[0], hard, alternatives[1]):
+        if boundary is None:
+            continue
+        index, reopen, close_at_break = boundary
+        tail = reopen + current[index:]
+        if (
+            len(tail) <= budget
+            and re.sub(r"<[^>]+>", "", current[:index]).strip()
+            and re.sub(r"<[^>]+>", "", tail + piece).strip()
+        ):
+            return index, tail, close_at_break
+    index, reopen, close_at_break = hard
+    return index, reopen, close_at_break
+
+
+def _balance_chunks(chunks: list[str], max_len: int) -> list[str] | None:
+    """Split at HTML token boundaries, closing and reopening spanning tags.
+
+    Return None for malformed markup or wrappers that cannot fit the limit.
     """
+    result: list[str] = []
+    opened: list[tuple[str, str]] = []
+    closing = ""
+    for chunk in chunks:
+        current = "".join(tag for tag, _ in opened)
+        last_break: tuple[int, str, str] | None = None
+        last_text: tuple[int, str, str] | None = None
+        for piece in re.findall(
+            r"</?[a-zA-Z][^>]*>|&(?:\w+|#\d+|#x[\da-fA-F]+);|.", chunk, re.DOTALL
+        ):
+            prefix = "".join(tag for tag, _ in opened)
+            previous_closing = closing
+            if piece.startswith("</"):
+                if not opened or opened[-1][1] != piece:
+                    return None
+                opened.pop()
+                closing = closing[len(piece) :]
+            elif piece.startswith("<") and piece.endswith(">"):
+                name = piece[1:-1].split()[0]
+                end = f"</{name}>"
+                opened.append((piece, end))
+                closing = end + closing
+
+            if len(current) + len(piece) + len(closing) > max_len:
+                if len(prefix) + len(piece) + len(closing) > max_len:
+                    return None
+                index, tail, close_at_break = _choose_split(
+                    current,
+                    piece,
+                    max_len - len(piece) - len(closing),
+                    (len(current), prefix, previous_closing),
+                    (last_break, last_text),
+                )
+                _append_visible_chunk(result, current[:index] + close_at_break, max_len=max_len)
+                last_text = (
+                    (last_text[0] + len(tail) - len(current), last_text[1], last_text[2])
+                    if last_text is not None and last_text[0] >= index
+                    else None
+                )
+                current = tail
+                last_break = None
+            if piece.strip() and not piece.startswith("<"):
+                last_text = (len(current), prefix, closing)
+            current += piece
+            if piece == "\n":
+                last_break = (len(current), prefix, closing)
+        _append_visible_chunk(result, current + closing, chunk, max_len=max_len)
+
+    return None if opened else result
+
+
+def _strip_unbalanceable_tags(chunks: list[str], max_len: int) -> list[str]:
+    """Remove tags only from malformed or oversized top-level markup spans."""
+    tokenized = [
+        re.findall(r"</?[a-zA-Z][^>]*>|&(?:\w+|#\d+|#x[\da-fA-F]+);|.", chunk, re.DOTALL)
+        for chunk in chunks
+    ]
+    opened: list[tuple[str, int]] = []
+    span: list[tuple[list[str], int]] = []
+    wrapper_len = 0
+    invalid = False
+    for pieces in tokenized:
+        for index, piece in enumerate(pieces):
+            if piece.startswith("</"):
+                span.append((pieces, index))
+                if opened:
+                    end, size = opened.pop()
+                    wrapper_len -= size
+                    invalid |= piece != end
+                else:
+                    invalid = True
+            elif piece.startswith("<") and piece.endswith(">"):
+                span.append((pieces, index))
+                end = f"</{piece[1:-1].split()[0]}>"
+                size = len(piece) + len(end)
+                opened.append((end, size))
+                wrapper_len += size
+                invalid |= wrapper_len > max_len
+            else:
+                invalid |= wrapper_len + len(piece) > max_len
+
+            if not opened:
+                if invalid:
+                    for tagged, tag_index in span:
+                        tagged[tag_index] = ""
+                span.clear()
+                invalid = False
+
+    # An unclosed span cannot be balanced without changing its markup.
+    for tagged, tag_index in span:
+        tagged[tag_index] = ""
+    return [chunk for pieces in tokenized if (chunk := "".join(pieces))]
+
+
+def split_html_message(
+    text: str, max_len: int = TELEGRAM_MSG_LIMIT, *, html: bool = True
+) -> list[str]:
+    """Split a message on paragraph, line, then character boundaries."""
     if len(text) <= max_len:
         return [text]
 
-    chunks, oversized = _accumulate_parts(text.split("\n\n"), "\n\n", max_len)
-
-    for para in oversized:
-        line_chunks, huge_lines = _accumulate_parts(para.split("\n"), "\n", max_len)
-        chunks.extend(line_chunks)
-        for big in huge_lines:
-            for offset in range(0, len(big), max_len):
-                chunks.append(big[offset : offset + max_len])
-
-    return chunks
+    chunks = _accumulate_parts(text, "\n\n", max_len, html=html)
+    if html:
+        chunks = _join_spanning_chunks(text, chunks)
+        balanced = _balance_chunks(chunks, max_len)
+        if balanced is not None:
+            return balanced
+        chunks = _strip_unbalanceable_tags(chunks, max_len)
+        balanced = _balance_chunks(chunks, max_len)
+        if balanced is not None:
+            return balanced
+    return [
+        chunk[offset : offset + max_len]
+        for chunk in chunks
+        for offset in range(0, len(chunk), max_len)
+    ]
