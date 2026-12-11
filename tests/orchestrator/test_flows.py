@@ -1244,7 +1244,7 @@ async def test_normal_streaming_error_reply(orch: Orchestrator, outcome: str) ->
     orch._cli_service.execute_streaming = AsyncMock(return_value=responses[outcome])
     orch._process_registry.kill_by_chat_topic = AsyncMock(return_value=0)
     result = await normal_streaming(orch, SessionKey(chat_id=1), "Hello")
-    assert result.error_reply is (outcome in {"error", "timeout", "recovery"})
+    assert result.error_reply is (outcome in {"error", "timeout", "recovery", "sigkill"})
     assert result.stream_fallback is (outcome == "sigkill")
     assert bool(result.exit_notice) is (outcome == "exit_after_answer")
 

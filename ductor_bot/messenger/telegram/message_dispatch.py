@@ -415,7 +415,7 @@ async def run_streaming_message(  # noqa: C901, PLR0915
         if footer:
             await editor.append_text(footer)
             result.text += footer
-        keyboard_message_id = await editor.finalize(result.text)
+        keyboard_message_id = await editor.finalize(result.text, done_marker=not result.error_reply)
         if type(keyboard_message_id) is int:
             from ductor_bot.messenger.telegram.buttons import extract_buttons
             from ductor_bot.messenger.telegram.sender import report_keyboard

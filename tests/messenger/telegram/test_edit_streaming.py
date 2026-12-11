@@ -547,3 +547,30 @@ async def test_overflow_preserves_all_rows_and_last_active_message(active: bool)
     assert all(len(message) <= 4096 for message in messages.values())
     bot.edit_message_reply_markup.assert_awaited_once()
     assert bot.edit_message_reply_markup.await_args.kwargs["message_id"] == active_id
+
+
+async def test_finalize_without_done_marker_flushes_and_releases_active_message() -> None:
+    bot, editor = _make_editor(edit_interval=60.0)
+    bot.edit_message_reply_markup = AsyncMock()
+    await editor.append_text("First")
+    await editor.append_text("Second")
+    bot.edit_message_text.assert_not_awaited()
+    bot.send_message.reset_mock()
+
+    result = await editor.finalize("FirstSecond [button:Yes]", done_marker=False)
+
+    bot.send_message.assert_not_awaited()
+    bot.edit_message_text.assert_awaited_once()
+    assert "Second" in bot.edit_message_text.await_args.kwargs["text"]
+    assert bot.edit_message_text.await_args.kwargs["message_id"] == 42
+    bot.edit_message_reply_markup.assert_awaited_once()
+    assert bot.edit_message_reply_markup.await_args.kwargs["message_id"] == 42
+    markup = bot.edit_message_reply_markup.await_args.kwargs["reply_markup"]
+    assert markup.inline_keyboard[0][0].text == "Yes"
+    assert result == 42
+
+    bot.edit_message_text.reset_mock()
+    await editor.append_text("Later")
+    await editor.finalize("Later", done_marker=False)
+    bot.edit_message_text.assert_not_awaited()
+    bot.send_message.assert_awaited_once()

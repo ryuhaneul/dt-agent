@@ -661,7 +661,9 @@ async def _finalize_turn(  # noqa: PLR0913
     if shown.is_error:
         if _is_sigkill(response):
             logger.warning("recovery.sigkill chat=%s action=user-retry", key.chat_id)
-            return OrchestratorResult(text=_sigkill_user_msg(), stream_fallback=True)
+            return OrchestratorResult(
+                text=_sigkill_user_msg(), stream_fallback=True, error_reply=True
+            )
         model_name, provider_name = _request_target(orch, request)
         await _preserve_session_from_response(orch, session, response, reason="error")
         return await _reset_on_error(

@@ -195,6 +195,7 @@ message has no text (forum-topic service messages).
 - fallback rules:
   - stream fallback or empty stream -> `send_rich(full_text)`
   - error reply -> `send_rich(full_text)` even after streamed text
+  - error reply -> no completion marker in edit mode
   - otherwise send only extracted files from final text
 
 Reaction behavior:

@@ -177,7 +177,7 @@ class EditStreamEditor:
         self._s.tool_tracker.add(text, style="system")
         await self._schedule_edit()
 
-    async def finalize(self, full_text: str) -> int | None:
+    async def finalize(self, full_text: str, *, done_marker: bool = True) -> int | None:
         """Keep the streamed thinking/tool trace and append a compact.
 
         Completion marker as a NEW message (for Telegram notification).
@@ -187,6 +187,7 @@ class EditStreamEditor:
         "✓ Done · N.N s" (in the configured language) as a fresh message and leave messages_sent > 0 so
         the dispatcher's `has_content` branch skips send_rich() — only
         send_files_from_text() still runs to deliver <file:…> attachments.
+        Omit the marker on error results, which are sent separately.
         """
         self._keyboard_html_text = None
         self._cancel_timer()
@@ -198,19 +199,20 @@ class EditStreamEditor:
             await self._do_edit()
         # Attach quick-reply buttons to the answer bubble before we let go of it.
         keyboard_message_id = await self._attach_buttons(full_text)
-        elapsed = time.monotonic() - self._s.start_time
-        summary = t("stream.done", secs=f"{elapsed:.1f}")
-        try:
-            msg = await self._bot.send_message(
-                chat_id=self._chat_id,
-                text=summary,
-                parse_mode=ParseMode.HTML,
-                message_thread_id=self._thread_id,
-            )
-            self._s.sent_message_ids.append(msg.message_id)
-            self._s.messages_sent += 1
-        except (TelegramBadRequest, TelegramRetryAfter):
-            logger.debug("Failed to send completion marker")
+        if done_marker:
+            elapsed = time.monotonic() - self._s.start_time
+            summary = t("stream.done", secs=f"{elapsed:.1f}")
+            try:
+                msg = await self._bot.send_message(
+                    chat_id=self._chat_id,
+                    text=summary,
+                    parse_mode=ParseMode.HTML,
+                    message_thread_id=self._thread_id,
+                )
+                self._s.sent_message_ids.append(msg.message_id)
+                self._s.messages_sent += 1
+            except (TelegramBadRequest, TelegramRetryAfter):
+                logger.debug("Failed to send completion marker")
         # Drop our handle to the active bubble so no further edits touch it.
         self._s.active_msg = None
         return keyboard_message_id

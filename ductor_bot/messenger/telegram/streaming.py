@@ -45,7 +45,7 @@ class StreamEditorProtocol(Protocol):
     async def append_text(self, text: str) -> None: ...
     async def append_tool(self, tool_name: str) -> None: ...
     async def append_system(self, text: str) -> None: ...
-    async def finalize(self, full_text: str) -> int | None: ...
+    async def finalize(self, full_text: str, *, done_marker: bool = True) -> int | None: ...
 
 
 class StreamEditor:
@@ -106,7 +106,7 @@ class StreamEditor:
         indicator = f"<i>[{html.escape(text)}]</i>"
         await self._send(indicator)
 
-    async def finalize(self, full_text: str) -> int | None:
+    async def finalize(self, full_text: str, *, done_marker: bool = True) -> int | None:
         """Attach button keyboard to the last sent message, if any."""
         self._keyboard_html_text = None
         if self._last_msg is None:
