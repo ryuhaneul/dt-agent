@@ -48,6 +48,20 @@ def path_from_file_tag(file_tag: str) -> Path:
     return _resolve_container_path(Path(value))
 
 
+def dedupe_file_tags(text: str) -> str:
+    """Keep only the first tag for each normalized file path."""
+    seen: set[Path] = set()
+
+    def dedupe(match: re.Match[str]) -> str:
+        path = path_from_file_tag(match.group(1))
+        if path in seen:
+            return ""
+        seen.add(path)
+        return match.group(0)
+
+    return FILE_PATH_RE.sub(dedupe, text)
+
+
 def guess_mime(path: Path | str) -> str:
     """Guess MIME type using magic bytes first, then extension fallback.
 

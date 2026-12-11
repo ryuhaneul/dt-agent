@@ -198,7 +198,7 @@ class CLIService:
         if registry.pop_stale_killed(request.chat_id, request.process_label) is True:
             response = replace(response, stale_killed=True)
         if response.timed_out or response.stale_killed:
-            response = replace(response, exit_after_answer=None)
+            response = replace(response, exit_after_answer=None, text_before_result="")
         return response
 
     async def execute(self, request: AgentRequest) -> AgentResponse:
@@ -244,6 +244,7 @@ class CLIService:
         provider, _ = self.resolve_provider(request)
         response = await self._execute_streaming(
             request,
+            provider=provider,
             on_text_delta=on_text_delta,
             on_thinking_delta=on_thinking_delta,
             on_tool_activity=on_tool_activity,
@@ -257,6 +258,7 @@ class CLIService:
         self,
         request: AgentRequest,
         *,
+        provider: str,
         on_text_delta: Callable[[str], Awaitable[None]] | None,
         on_thinking_delta: Callable[[str], Awaitable[None]] | None,
         on_tool_activity: _ToolCallback | None,
@@ -272,6 +274,8 @@ class CLIService:
         )
 
         accumulated_text = ""
+        closed_fragments: list[str] = []
+        fragment = ""
         result_event: ResultEvent | None = None
         stream_error = False
 
@@ -322,6 +326,13 @@ class CLIService:
                         event_timed_out = True
                         break
                     accumulated_text += text
+                    if provider == "claude":
+                        if isinstance(event, ToolUseEvent):
+                            if fragment.strip():
+                                closed_fragments.append(fragment)
+                            fragment = ""
+                        else:
+                            fragment += text
                     if result is not None:
                         result_event = result
                 else:
@@ -382,7 +393,19 @@ class CLIService:
             num_turns=result_event.num_turns,
             exit_after_answer=None if timed_out else result_event.exit_after_answer,
         )
-        return _cli_response_to_agent_response(cli_resp)
+        response = _cli_response_to_agent_response(cli_resp)
+        if (
+            exhausted
+            and closed_fragments
+            and fragment.strip()
+            and fragment.strip() == result_event.result.strip()
+            and not timed_out
+            and not result_event.is_error
+            and not result_event.stale_killed
+            and result_event.exit_after_answer is None
+        ):
+            response = replace(response, text_before_result="\n\n".join(closed_fragments))
+        return response
 
     def _stream_close_done(self, task: asyncio.Task[None]) -> None:
         self._stream_close_tasks.discard(task)

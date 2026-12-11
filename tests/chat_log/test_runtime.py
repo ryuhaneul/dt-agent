@@ -974,3 +974,35 @@ async def test_concurrent_runtime_start_waits_for_queue_recovery(tmp_path, monke
     assert left is right is bot._chat_log_runtime
     delivery.assert_called_once()
     await left.stop()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_reply_mirror_file_resume_preserves_chunk_layout(tmp_path, legacy):
+    from pathlib import Path
+
+    from ductor_bot.chat_log.outbox import Outbox
+
+    a, b = tmp_path / "a.txt", tmp_path / "b.txt"
+    for path in (a, b):
+        path.write_text(path.name)
+    bot = make_bot(tmp_path)
+    bot.file_roots.return_value = [tmp_path]
+    bot.bot_instance.send_document = AsyncMock(return_value=SimpleNamespace(message_id=2))
+    text = "Reply" + f"<file:{a}>" * (2 if legacy else 1) + f"<file:{b}>"
+    start_chunk = 3 if legacy else 2
+    outbox = Outbox(tmp_path / "outbox")
+    item = await outbox.enqueue(kind="reply_mirror", chat_id=123, topic_id=7, text=text)
+    await outbox.mark_progress(item.id, sent_chunks=start_chunk, attempts=0)
+    reopened = Outbox(tmp_path / "outbox")
+    ops = TelegramWebchatOps(bot)
+    link = TelegramLinkMonitor(ops, EventHub())
+    link.record(up=True)
+    await OutboxDrainer(reopened, ops, link).drain()
+    bot.bot_instance.send_message.assert_not_awaited()
+    bot.bot_instance.send_document.assert_awaited_once()
+    assert Path(bot.bot_instance.send_document.await_args.kwargs["document"].path) == b
+    assert not await reopened.pending()
+    [done] = reopened._recent_done()
+    assert done.id == item.id
+    assert done.state == "sent"
+    assert done.sent_chunks == start_chunk + 1

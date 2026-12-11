@@ -33,6 +33,7 @@ from ductor_bot.commands import get_main_only_commands
 from ductor_bot.config import AgentConfig, AutocompactValue
 from ductor_bot.errors import ProductError
 from ductor_bot.files.allowed_roots import resolve_allowed_roots
+from ductor_bot.files.tags import FILE_PATH_RE, dedupe_file_tags
 from ductor_bot.i18n import t
 from ductor_bot.infra.input_context import inherit_received_input, input_lock
 from ductor_bot.infra.restart import EXIT_RESTART, consume_restart_marker
@@ -1941,15 +1942,24 @@ class TelegramBot:
 
             try:
                 if result.text:
+                    allowed_roots = self.file_roots(self._orch.paths)
                     await send_rich(
                         self._bot,
                         key.chat_id,
-                        result.text,
+                        FILE_PATH_RE.sub("", result.text) if result.full_text else result.text,
                         SendRichOpts(
-                            allowed_roots=self.file_roots(self._orch.paths),
+                            allowed_roots=allowed_roots,
                             thread_id=thread_id,
                         ),
                     )
+                    if result.full_text:
+                        await send_files_from_text(
+                            self._bot,
+                            key.chat_id,
+                            dedupe_file_tags(result.full_text),
+                            allowed_roots=allowed_roots,
+                            thread_id=thread_id,
+                        )
             finally:
                 await send_exit_notice(
                     self._bot, key.chat_id, result.exit_notice, thread_id=thread_id

@@ -438,3 +438,73 @@ async def test_edit_streaming_completion_marker(outcome: str) -> None:
         send_files_mock.assert_awaited_once()
         assert send_files_mock.await_args.args[2] == text
     send_notice_mock.assert_awaited_once_with(bot, 1, notice, thread_id=None)
+
+
+@pytest.mark.parametrize("full", [False, True])
+@pytest.mark.parametrize("fallback", [False, True])
+async def test_streaming_full_reply_file_delivery(tmp_path, full, fallback):
+    from ductor_bot.config import StreamingConfig
+    from ductor_bot.messenger.telegram.sender import send_rich
+
+    a, b = tmp_path / "a.txt", tmp_path / "b.txt"
+    for path in (a, b):
+        path.write_text(path.name)
+    bot = _make_bot()
+    sent = MagicMock(message_id=123)
+    bot.send_message = AsyncMock(return_value=sent)
+    bot.edit_message_text = AsyncMock(return_value=sent)
+    bot.edit_message_reply_markup = AsyncMock(return_value=sent)
+    bot.send_document = AsyncMock(return_value=sent)
+    message = MagicMock(message_id=55)
+    message.answer = AsyncMock(return_value=sent)
+    orch = MagicMock()
+    text = f"Final. <file:{b}><file:{b}> [button:New]"
+    prefix = f"Before <file:{a}>"
+    observer = AsyncMock()
+
+    async def handle_streaming(*_args, **kwargs):
+        if not fallback:
+            await kwargs["on_text_delta"](prefix)
+            await kwargs["on_tool_activity"]("Read")
+            await kwargs["on_text_delta"](text)
+        return OrchestratorResult(text=text, full_text=f"{prefix}\n\n{text}" if full else "")
+
+    orch.handle_message_streaming = AsyncMock(side_effect=handle_streaming)
+    dispatch = StreamingDispatch(
+        bot=bot,
+        orchestrator=orch,
+        message=message,
+        key=SessionKey.telegram(1, 7),
+        text="hello",
+        streaming_cfg=StreamingConfig(show_tool_progress=False),
+        allowed_roots=[tmp_path],
+        thread_id=7,
+    )
+    with (
+        patch("ductor_bot.messenger.telegram.message_dispatch.send_rich", wraps=send_rich) as rich,
+        patch(
+            "ductor_bot.messenger.telegram.message_dispatch._file_observer", return_value=observer
+        ),
+        patch("ductor_bot.messenger.telegram.message_dispatch.TypingContext") as typing_ctx,
+    ):
+        typing_ctx.return_value.__aenter__ = AsyncMock()
+        typing_ctx.return_value.__aexit__ = AsyncMock()
+        assert await run_streaming_message(dispatch) == text
+    expected = [a, b] if full else [b, b]
+    assert [
+        Path(call.kwargs["document"].path) for call in bot.send_document.await_args_list
+    ] == expected
+    assert [call.args[0] for call in observer.await_args_list] == expected
+    assert all(call.kwargs["message_thread_id"] == 7 for call in bot.send_document.await_args_list)
+    if fallback:
+        rich.assert_awaited_once()
+        assert rich.await_args.args[2] == ("Final.  [button:New]" if full else text)
+        assert bot.send_message.await_args.kwargs["text"] == "Final."
+        keyboard = bot.edit_message_reply_markup.await_args.kwargs["reply_markup"]
+        assert [
+            (button.text, button.callback_data)
+            for row in keyboard.inline_keyboard
+            for button in row
+        ] == [("New", "New")]
+    else:
+        rich.assert_not_awaited()

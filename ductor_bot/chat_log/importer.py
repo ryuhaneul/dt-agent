@@ -324,7 +324,10 @@ class TranscriptImporter:
             tid: self.history._read(self.history.directory / history_filename(tid))
             for tid in self.history.tids()
         }
-        live_indexes = {tid: _LiveIndex(entries) for tid, entries in existing.items()}
+        live_indexes = {
+            tid: _LiveIndex(entries, self.history._read_metadata(self.history._metadata_path(tid)))
+            for tid, entries in existing.items()
+        }
         existing_refs = {
             _ref(entry)
             for entries in existing.values()
@@ -393,7 +396,9 @@ class TranscriptImporter:
                 seq = max((entry.seq for entry in existing if entry.imported), default=-1_000_000)
                 # Recheck live duplicates under the recorder lock. Stable sorting
                 # keeps undated entries directly after their timestamp anchor.
-                live_index = _LiveIndex(existing)
+                live_index = _LiveIndex(
+                    existing, self.history._read_metadata(self.history._metadata_path(tid))
+                )
                 # Ledger-only lines still reserve their earlier live matches;
                 # stored imports must not consume newly recorded live entries.
                 match_candidates = [
@@ -483,11 +488,20 @@ class _MatchNode:
 
 
 class _LiveIndex:
-    def __init__(self, entries: list[Entry]) -> None:
+    def __init__(
+        self, entries: list[Entry], metadata: dict[str, dict[str, Any]] | None = None
+    ) -> None:
+        metadata = metadata or {}
         self.live: dict[tuple[str, str], list[tuple[datetime | None, int]]] = defaultdict(list)
         for ordinal, entry in enumerate(entries):
             if not entry.imported:
-                self.live[self._key(entry, live=True)].append((_time(entry.ts), ordinal))
+                final_text = metadata.get(entry.id, {}).get("final_text")
+                comparison = (
+                    replace(entry, text=final_text)
+                    if entry.role == "bot" and isinstance(final_text, str)
+                    else entry
+                )
+                self.live[self._key(comparison, live=True)].append((_time(entry.ts), ordinal))
         self.bot_bodies = sorted(body for role, body in self.live if role == "bot")
         self.buckets: dict[tuple[str, str], list[tuple[datetime | None, int]]] = {}
         self.nodes: list[_MatchNode] = []

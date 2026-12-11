@@ -74,7 +74,9 @@ def _make_orchestrator(
         return_value=MagicMock(text=handle_message_text, buttons=None),
     )
     orch.handle_message_streaming = AsyncMock(
-        return_value=MagicMock(text=handle_streaming_text, stream_fallback=stream_fallback),
+        return_value=MagicMock(
+            text=handle_streaming_text, stream_fallback=stream_fallback, full_text=""
+        ),
     )
     orch.abort = AsyncMock(return_value=1)
     orch.shutdown = AsyncMock()
@@ -2157,3 +2159,49 @@ async def test_command_sync_usage_recording_failures_do_not_replace_telegram_rep
     call = path.api.edit_message_text.call_args.kwargs
     assert call["reply_markup"].inline_keyboard[0][0].callback_data == "usg:refresh"
     assert call["text"] != usage_contract.t("usage.error")
+
+
+@pytest.mark.parametrize("full", [False, True])
+async def test_named_callback_full_reply_file_delivery(tmp_path, full):
+    from types import SimpleNamespace
+
+    from ductor_bot.messenger.telegram.sender import send_rich
+    from ductor_bot.orchestrator.registry import OrchestratorResult
+    from ductor_bot.session.key import SessionKey
+
+    a, b = tmp_path / "a.txt", tmp_path / "b.txt"
+    for path in (a, b):
+        path.write_text(path.name)
+    bot, api = _make_tg_bot()
+    bot._orchestrator = _make_orchestrator()
+    bot.file_roots = MagicMock(return_value=[tmp_path])
+    sent = SimpleNamespace(message_id=123)
+    api.send_message.return_value = sent
+    api.edit_message_reply_markup.return_value = sent
+    api.send_document = AsyncMock(return_value=sent)
+    tag = "**[worker | claude]**\n"
+    text = f"{tag}Final. <file:{b}><file:{b}> [button:New]"
+    full_text = (
+        f"{tag}Before <file:{a}>\n\nFinal. <file:{b}><file:{b}> [button:New]" if full else ""
+    )
+    result = OrchestratorResult(text=text, full_text=full_text)
+    key = SessionKey.telegram(1, 7)
+    with (
+        patch(
+            "ductor_bot.orchestrator.flows.named_session_streaming", AsyncMock(return_value=result)
+        ) as named,
+        patch("ductor_bot.messenger.telegram.app.send_rich", wraps=send_rich) as rich,
+    ):
+        await bot._handle_ns_callback(key, "ns:worker:Yes", thread_id=7)
+    named.assert_awaited_once_with(bot._orch, key, "worker", "Yes")
+    rich.assert_awaited_once()
+    assert rich.await_args.args[2] == (tag + "Final.  [button:New]" if full else text)
+    assert [Path(call.kwargs["document"].path) for call in api.send_document.await_args_list] == (
+        [a, b] if full else [b, b]
+    )
+    assert all(call.kwargs["message_thread_id"] == 7 for call in api.send_document.await_args_list)
+    assert api.send_message.await_args.kwargs["text"] == "<b>[worker | claude]</b>\nFinal."
+    keyboard = api.edit_message_reply_markup.await_args.kwargs["reply_markup"]
+    assert [
+        (button.text, button.callback_data) for row in keyboard.inline_keyboard for button in row
+    ] == [("New", "New")]

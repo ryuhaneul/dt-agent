@@ -124,3 +124,4 @@ class AgentResponse:
     stderr: str = ""
     stale_killed: bool = False
     exit_after_answer: ExitAfterAnswer | None = None
+    text_before_result: str = ""  # Text before the final result in a completed Claude stream.

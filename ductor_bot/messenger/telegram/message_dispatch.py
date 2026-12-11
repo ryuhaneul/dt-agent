@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ductor_bot.cli.coalescer import CoalesceConfig, StreamCoalescer
+from ductor_bot.files.tags import FILE_PATH_RE, dedupe_file_tags
 from ductor_bot.i18n import t
 from ductor_bot.messenger.telegram.callbacks import recorded_keyboard_observer
 from ductor_bot.messenger.telegram.sender import (
@@ -435,16 +436,17 @@ async def run_streaming_message(  # noqa: C901, PLR0915
             editor.has_content,
         )
 
-        if (
+        use_rich = (
             result.stream_fallback
             or not streamed_text_sent
             or not editor.has_content
             or result.error_reply
-        ):
+        )
+        if use_rich:
             await send_rich(
                 dispatch.bot,
                 dispatch.key.chat_id,
-                result.text,
+                FILE_PATH_RE.sub("", result.text) if result.full_text else result.text,
                 SendRichOpts(
                     reply_to_message_id=dispatch.message.message_id,
                     allowed_roots=dispatch.allowed_roots,
@@ -453,11 +455,11 @@ async def run_streaming_message(  # noqa: C901, PLR0915
                     on_file=_file_observer(dispatch, result),
                 ),
             )
-        else:
+        if not use_rich or result.full_text:
             await send_files_from_text(
                 dispatch.bot,
                 dispatch.key.chat_id,
-                result.text,
+                dedupe_file_tags(result.full_text) if result.full_text else result.text,
                 allowed_roots=dispatch.allowed_roots,
                 thread_id=dispatch.thread_id,
                 **(

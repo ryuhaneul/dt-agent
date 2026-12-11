@@ -683,3 +683,37 @@ async def test_finish_web_exit_notice_status(orch, status):
     ]
     assert result._exit_notice_entry_id == rows[-1].id
     assert await store.metadata("123.7", include_activity=True) == {}
+
+
+@pytest.mark.parametrize("full", [False, True])
+@pytest.mark.parametrize("with_buttons", [False, True])
+async def test_finish_records_full_text_and_final_buttons(orch, full, with_buttons):
+    from ductor_bot.messenger.telegram.buttons import extract_button_rows
+
+    store, hub, recorder = storage(orch)
+    queue = hub.subscribe()
+    orch.set_history_recorder(recorder)
+    text = "Final." + (" [button:New]" if with_buttons else "")
+    full_text = "Before <file:A>\n\n" + text if full else ""
+    result = OrchestratorResult(text=text, full_text=full_text)
+    orch._route_message.return_value = result
+    await orch.handle_message_streaming(SessionKey.telegram(123, 7), "hello")
+    tid = "123.7"
+    reply = (await store.read(tid))[-1]
+    final_text, buttons = extract_button_rows(text)
+    assert reply.text == ("Before <file:A>\n\n" if full else "") + final_text
+    assert result.text == text
+    assert result._chat_log_entry_id == reply.id
+    expected = {"buttons": buttons} if buttons is not None else {}
+    assert (await store.metadata(tid)).get(reply.id, {}) == expected
+    assert (await store.metadata(tid, include_activity=True)).get(reply.id, {}) == expected
+    internal = store._read_metadata(store._metadata_path(tid)).get(reply.id, {})
+    assert internal == ({"final_text": final_text, **expected} if full else expected)
+    reply_event = next(
+        event["entry"]
+        for event in events(queue)
+        if event["type"] == "entry" and event["entry"]["role"] == "bot"
+    )
+    assert reply_event["text"] == reply.text
+    assert reply_event.get("buttons") == buttons
+    assert "final_text" not in reply_event

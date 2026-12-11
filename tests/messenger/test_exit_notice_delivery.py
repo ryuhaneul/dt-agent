@@ -213,6 +213,7 @@ async def run_turn(root, path, exit_notice, failure="none"):
     # A plain result double: these tests exercise delivery, not the result model.
     result = SimpleNamespace(
         text=ANSWER,
+        full_text="",
         exit_notice=exit_notice,
         stream_fallback=False,
         error_reply=False,

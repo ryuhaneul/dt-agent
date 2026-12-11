@@ -35,6 +35,7 @@ class OrchestratorResult(BaseModel):
     buttons: ButtonGrid | None = None
     model_name: str | None = None
     duration_ms: float | None = None
+    full_text: str = ""
 
 
 @dataclass(frozen=True, slots=True)

@@ -1263,3 +1263,98 @@ async def test_named_streaming_error_reply(orch: Orchestrator, exit_after_answer
     result = await named_session_streaming(orch, key, ns.name, "Hello")
     assert result.error_reply is not exit_after_answer
     assert bool(result.exit_notice) is exit_after_answer
+
+
+def test_finish_normal_full_text_keeps_session_warning(monkeypatch):
+    from ductor_bot.orchestrator import flows
+
+    warning = "\n\n---\nSession warning."
+    monkeypatch.setattr(flows, "_session_age_note", lambda *_args: warning)
+    response = AgentResponse(result="Final.", text_before_result="Before <file:A> [button:Old]")
+    result = _finish_normal(response, SessionData(chat_id=1), warning_hours=1)
+    assert result.text == "Final." + warning
+    assert result.full_text == "Before <file:A>\n\nFinal." + warning
+    assert result.full_text.endswith(result.text)
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_finish_normal_full_text_button_equivalence(closed):
+    from ductor_bot.messenger.telegram.buttons import extract_button_rows
+
+    prefix = "Before [button:Old]\n```\nexample" + ("\n```" if closed else "")
+    text = "Final [button:New]\n```\ncode\n```"
+    result = _finish_normal(AgentResponse(result=text, text_before_result=prefix))
+    assert result.text == text
+    if closed:
+        assert result.full_text == "Before \n```\nexample\n```\n\n" + text
+        assert extract_button_rows(result.full_text)[1] == extract_button_rows(result.text)[1]
+    else:
+        assert result.full_text == ""
+
+
+@pytest.mark.parametrize(
+    ("text", "is_error"),
+    [("", False), ("   ", False), ("Diagnostic", True)],
+)
+def test_finish_normal_full_text_excluded_paths(text, is_error):
+    response = AgentResponse(result=text, text_before_result="Before.", is_error=is_error)
+    result = _finish_normal(response)
+    baseline = _finish_normal(AgentResponse(result=text, is_error=is_error))
+    assert result.text == baseline.text
+    assert result.full_text == ""
+
+
+@pytest.mark.parametrize("exit_after_answer", [False, True])
+async def test_named_streaming_full_text(orch, exit_after_answer):
+    key = SessionKey(chat_id=1)
+    ns = orch._named_sessions.create(1, "claude", "opus", "Setup")
+    orch._named_sessions.update_after_response(1, ns.name, "old-session")
+    response = _mock_response(
+        result="Diagnostic" if exit_after_answer else "Final.",
+        is_error=exit_after_answer,
+        exit_after_answer=ExitAfterAnswer(7, "Final.") if exit_after_answer else None,
+        text_before_result="" if exit_after_answer else "Before <file:A> [button:Old]",
+    )
+    orch._cli_service.execute_streaming = AsyncMock(return_value=response)
+    result = await named_session_streaming(orch, key, ns.name, "Hello")
+    tag = f"**[{ns.name} | claude]**\n"
+    assert result.text == tag + "Final."
+    if exit_after_answer:
+        assert result.exit_notice == _EXIT_NOTICE
+        assert result.full_text == ""
+    else:
+        assert result.exit_notice == ""
+        assert result.full_text == tag + "Before <file:A>\n\nFinal."
+        assert result.full_text.count(tag) == 1
+
+
+@pytest.mark.parametrize("malformed", ["prefix", "final", "none"])
+def test_finish_normal_full_text_file_tag_safety(malformed):
+    prefix = "Before <file:A>"
+    text = "Final <file:B> <file:B>"
+    if malformed == "prefix":
+        prefix += " <file:file://[bad>"
+    elif malformed == "final":
+        text += " <file:file://[bad>"
+    result = _finish_normal(AgentResponse(result=text, text_before_result=prefix))
+    assert result.text == text
+    assert result.full_text == (prefix + "\n\n" + text if malformed == "none" else "")
+
+
+@pytest.mark.parametrize("malformed", ["prefix", "final"])
+async def test_named_streaming_full_text_file_tag_safety(orch, malformed):
+    key = SessionKey(chat_id=1)
+    ns = orch._named_sessions.create(1, "claude", "opus", "Setup")
+    orch._named_sessions.update_after_response(1, ns.name, "old-session")
+    prefix = "Before <file:A>"
+    text = "Final <file:B> <file:B>"
+    if malformed == "prefix":
+        prefix += " <file:file://[bad>"
+    else:
+        text += " <file:file://[bad>"
+    orch._cli_service.execute_streaming = AsyncMock(
+        return_value=_mock_response(result=text, text_before_result=prefix)
+    )
+    result = await named_session_streaming(orch, key, ns.name, "Hello")
+    assert result.text == f"**[{ns.name} | claude]**\n{text}"
+    assert result.full_text == ""

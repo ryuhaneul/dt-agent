@@ -981,3 +981,228 @@ async def test_web_exit_notice_record_and_mirror(tmp_path, monkeypatch, state):
         ) == good_mirror
     else:
         assert baseline_mirrors == mirrors == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "recorded", "with_buttons"),
+    [
+        ("normal", True, True),
+        ("normal", False, True),
+        ("normal", True, False),
+        ("normal", False, False),
+        ("unclosed", True, True),
+        ("unclosed", False, True),
+        ("named", True, True),
+    ],
+)
+async def test_web_full_reply_mirror_file_and_button_delivery(
+    tmp_path, monkeypatch, mode, recorded, with_buttons
+):
+    from pathlib import Path
+
+    from ductor_bot.chat_log.link import OutboxDrainer, TelegramLinkMonitor
+    from ductor_bot.messenger.telegram.webchat_ops import TelegramWebchatOps
+    from ductor_bot.orchestrator import flows
+
+    _, bot, runtime = harness(tmp_path)
+    orch = bot._orch
+    tid = "-123.7"
+    a, b = tmp_path / "a.txt", tmp_path / "b.txt"
+    for path in (a, b):
+        path.write_text(path.name)
+    prefix = f"Before <file:{a}> [button:Old]"
+    text = f"Final. <file:{b}><file:{b}>" + (" [button:New]" if with_buttons else "")
+    if mode == "unclosed":
+        prefix += "\n```\nexample"
+        text += "\n```\ncode\n```"
+    session_name = "worker" if mode == "named" else None
+    tag = "**[worker | claude]**\n" if session_name else ""
+    if session_name:
+        result = OrchestratorResult(
+            text=tag + text, full_text=flows._full_reply_text(prefix, text, tag=tag)
+        )
+        monkeypatch.setattr(flows, "named_session_streaming", AsyncMock(return_value=result))
+    else:
+        result = flows._finish_normal(AgentResponse(result=text, text_before_result=prefix))
+        orch._route_message = AsyncMock(return_value=result)
+        orch._handle_message_impl = MethodType(Orchestrator._handle_message_impl, orch)
+        orch.handle_message_streaming = MethodType(Orchestrator.handle_message_streaming, orch)
+    if not recorded:
+        monkeypatch.setattr(
+            runtime.recorder, "finish", AsyncMock(side_effect=OSError("disk offline"))
+        )
+    turns = WebTurns(bot, runtime)
+    turn_id = await turns.submit(tid, "hello", mirror_user=False, session_name=session_name)
+    await turns._tasks[turn_id]
+    [item] = await runtime.outbox.pending()
+    assert item.kind == "reply_mirror"
+    assert item.buttons_session == session_name
+    if mode == "unclosed":
+        assert item.text == text
+    else:
+        expected = tag + f"Before <file:{a}>\n\nFinal. <file:{b}>"
+        assert item.text == expected + (" [button:New]" if with_buttons else "")
+    meta = (await runtime.history.metadata(tid)).get(item.history_id, {})
+    callback = "ns:worker:New" if session_name else "New"
+    if recorded and with_buttons:
+        assert meta["buttons"] == [[{"text": "New", "callback_data": callback}]]
+    else:
+        assert "buttons" not in meta
+    bot.bot_instance = SimpleNamespace(
+        send_message=AsyncMock(return_value=SimpleNamespace(message_id=1)),
+        send_document=AsyncMock(return_value=SimpleNamespace(message_id=2)),
+    )
+    bot.file_roots = MagicMock(return_value=[tmp_path])
+    ops = TelegramWebchatOps(bot)
+    link = TelegramLinkMonitor(ops, runtime.events)
+    link.record(up=True)
+    await OutboxDrainer(runtime.outbox, ops, link, history=runtime.history).drain()
+    assert not await runtime.outbox.pending()
+    documents = bot.bot_instance.send_document.await_args_list
+    assert [Path(call.kwargs["document"].path) for call in documents] == (
+        [b, b] if mode == "unclosed" else [a, b]
+    )
+    markup = documents[-1].kwargs.get("reply_markup")
+    if with_buttons:
+        assert [
+            (button.text, button.callback_data) for row in markup.inline_keyboard for button in row
+        ] == [("New", callback)]
+    else:
+        assert markup is None
+
+
+@pytest.mark.parametrize("status", ["error", "aborted"])
+async def test_web_full_reply_mirror_non_ok_keeps_existing_body(tmp_path, monkeypatch, status):
+    _, bot, runtime = harness(tmp_path)
+    orch = bot._orch
+    tid = "-123.7"
+    key = SessionKey.telegram(-123, 7)
+    result = OrchestratorResult(text="Final.", full_text="Before.\n\nFinal.")
+
+    async def route(_dispatch):
+        if status == "aborted":
+            orch._process_registry._aborted_topics.add((key.chat_id, key.topic_id))
+        return result
+
+    orch._route_message = route
+    orch._handle_message_impl = MethodType(Orchestrator._handle_message_impl, orch)
+    orch.handle_message_streaming = MethodType(Orchestrator.handle_message_streaming, orch)
+    original_append = runtime.history.append
+
+    async def append(target, entry, **kwargs):
+        if status == "error" and entry.role == "bot":
+            entry = replace_fields(entry, status="error")
+        return await original_append(target, entry, **kwargs)
+
+    monkeypatch.setattr(runtime.history, "append", append)
+    turns = WebTurns(bot, runtime)
+    turn_id = await turns.submit(tid, "hello", mirror_user=False)
+    await turns._tasks[turn_id]
+    items = await runtime.outbox.pending()
+    if status == "error":
+        assert items == []
+    else:
+        [item] = items
+        assert item.text == "Final.\n\n" + turns._strings.chat("chat_log.mirror_aborted")
+
+
+async def test_claude_malformed_full_reply_preserves_final_only_mirror(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from ductor_bot.chat_log.link import OutboxDrainer, TelegramLinkMonitor
+    from ductor_bot.cli.stream_events import parse_stream_line
+    from ductor_bot.messenger.telegram.buttons import extract_button_rows
+    from ductor_bot.messenger.telegram.webchat_ops import TelegramWebchatOps
+    from ductor_bot.orchestrator import flows
+
+    paths, bot, runtime = harness(tmp_path)
+    paths.workspace.mkdir(parents=True, exist_ok=True)
+    bot.config.memory_flush.enabled = False
+    bot._orch = Orchestrator(bot.config, paths, lock_pool=LockPool())
+    bot._orch.set_history_recorder(runtime.recorder)
+    monkeypatch.setattr(flows, "snapshot_refresh_active", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        flows.cli_auth,
+        "check_provider_auth",
+        lambda _provider: SimpleNamespace(is_authenticated=True),
+    )
+    a, b = tmp_path / "a.txt", tmp_path / "b.txt"
+    for path in (a, b):
+        path.write_text(path.name)
+    prefix = f"Before <file:{a}> [button:Old] <file:file://[bad>"
+    final = f"Final <file:{b}> <file:{b}> [button:New]"
+    rows = [
+        {
+            "type": "stream_event",
+            "event": {
+                "type": "content_block_delta",
+                "delta": {"type": "text_delta", "text": prefix},
+            },
+        },
+        {
+            "type": "assistant",
+            "message": {
+                "content": [{"type": "tool_use", "name": "Read", "id": "tool-1", "input": {}}]
+            },
+        },
+        {
+            "type": "stream_event",
+            "event": {
+                "type": "content_block_delta",
+                "delta": {"type": "text_delta", "text": final},
+            },
+        },
+        {"type": "result", "result": final, "session_id": "synthetic-id"},
+    ]
+
+    async def fake_stream(**_kwargs):
+        for row in rows:
+            for event in parse_stream_line(json.dumps(row), include_partial_messages=True):
+                yield event
+
+    def fake_cli(config):
+        assert config.provider == "claude"
+        assert config.include_partial_messages
+        return SimpleNamespace(send_streaming=fake_stream)
+
+    monkeypatch.setattr("ductor_bot.cli.service.create_cli", fake_cli)
+    queue = runtime.events.subscribe()
+    tid = "-123.7"
+    turns = WebTurns(bot, runtime)
+    turn_id = await turns.submit(tid, "hello", mirror_user=False)
+    await turns._tasks[turn_id]
+    phases = [
+        event["phase"]
+        for event in [queue.get_nowait() for _ in range(queue.qsize())]
+        if event["type"] == "turn" and event["turn_id"] == turn_id
+    ]
+    assert phases[-1] == "done"
+    [reply] = [entry for entry in await runtime.history.read(tid) if entry.role == "bot"]
+    clean_final, buttons = extract_button_rows(final)
+    assert reply.text == clean_final
+    assert reply.status == "ok"
+    assert (await runtime.history.metadata(tid))[reply.id]["buttons"] == buttons
+    [item] = await runtime.outbox.pending()
+    assert item.text == final
+    assert item.history_id == reply.id
+
+    bot.bot_instance = SimpleNamespace(
+        send_message=AsyncMock(return_value=SimpleNamespace(message_id=1)),
+        send_document=AsyncMock(return_value=SimpleNamespace(message_id=2)),
+    )
+    bot.file_roots = MagicMock(return_value=[tmp_path])
+    ops = TelegramWebchatOps(bot)
+    link = TelegramLinkMonitor(ops, runtime.events)
+    link.record(up=True)
+    await OutboxDrainer(runtime.outbox, ops, link, history=runtime.history).drain()
+    assert not await runtime.outbox.pending()
+    [done] = runtime.outbox._recent_done()
+    assert done.id == item.id
+    assert done.state == "sent"
+    assert done.sent_chunks == 3
+    documents = bot.bot_instance.send_document.await_args_list
+    assert [Path(call.kwargs["document"].path) for call in documents] == [b, b]
+    markup = documents[-1].kwargs["reply_markup"]
+    assert [
+        (button.text, button.callback_data) for row in markup.inline_keyboard for button in row
+    ] == [("New", "New")]

@@ -752,3 +752,146 @@ async def test_exit_after_answer_service_paths(path: str, clear: str) -> None:
     assert result.exit_after_answer == (flag if clear == "none" else None)
     assert result.stream_fallback is (path == "fallback")
     assert result.timed_out is (clear == "timeout")
+
+
+@pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.parametrize("tool_count", [1, 2])
+async def test_streaming_text_before_result_claude(partial, tool_count):
+    from ductor_bot.cli.stream_events import AssistantTextDelta, ResultEvent
+
+    svc = _make_service(provider="codex", default_model="gpt-5")
+    before = "Before <file:A> [button:Old]"
+
+    async def fake_stream(**_kwargs):
+        for chunk in ("Before ", "<file:A> [button:Old]") if partial else (before,):
+            yield AssistantTextDelta(type="assistant", text=chunk)
+        for _ in range(tool_count):
+            yield ToolUseEvent(type="assistant", tool_name="Read")
+        for chunk in ("Fin", "al.") if partial else ("Final.",):
+            yield AssistantTextDelta(type="assistant", text=chunk)
+        yield ResultEvent(type="result", result="Final.", session_id="sess-1")
+
+    with patch(
+        "ductor_bot.cli.service.create_cli", return_value=MagicMock(send_streaming=fake_stream)
+    ):
+        response = await svc.execute_streaming(
+            AgentRequest(
+                prompt="hello",
+                chat_id=1,
+                provider_override="claude",
+                include_partial_messages=partial,
+            )
+        )
+    assert response.result == "Final."
+    assert response.session_id == "sess-1"
+    assert response.text_before_result == before
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "no_tool",
+        "mismatch",
+        "error",
+        "timeout",
+        "fallback",
+        "break",
+        "stale",
+        "registry",
+        "exit",
+        "codex",
+        "nonstream",
+        "empty_final",
+    ],
+)
+async def test_streaming_text_before_result_excluded_paths(mode):
+    from ductor_bot.cli.stream_events import AssistantTextDelta, ResultEvent
+    from ductor_bot.cli.types import ExitAfterAnswer
+
+    svc = _make_service()
+    before = "Before <file:A> [button:Old]"
+    flag = ExitAfterAnswer(7, "Final.") if mode == "exit" else None
+    final = {
+        "mismatch": "Different.",
+        "timeout": "__TIMEOUT__",
+        "empty_final": "",
+    }.get(mode, "Final.")
+
+    async def fake_stream(**_kwargs):
+        yield AssistantTextDelta(type="assistant", text=before)
+        if mode != "no_tool":
+            yield ToolUseEvent(type="assistant", tool_name="Read")
+        if mode != "empty_final":
+            yield AssistantTextDelta(type="assistant", text="Final.")
+        yield ResultEvent(
+            type="result",
+            result=final,
+            is_error=mode in {"error", "timeout"},
+            stale_killed=mode == "stale",
+            exit_after_answer=flag,
+            session_id="sess-1",
+        )
+        if mode == "fallback":
+            raise RuntimeError("Stream broken")
+        if mode == "break":
+            await svc._process_registry.kill_all(1)
+            yield AssistantTextDelta(type="assistant", text="Unconsumed")
+
+    cli = MagicMock(
+        send_streaming=fake_stream,
+        send=AsyncMock(return_value=CLIResponse(result="Final.", session_id="sess-1")),
+    )
+    request = AgentRequest(
+        prompt="hello",
+        chat_id=1,
+        model_override="gpt-5" if mode == "codex" else None,
+    )
+    with (
+        patch("ductor_bot.cli.service.create_cli", return_value=cli),
+        patch("ductor_bot.cli.service.codex_usage.schedule_codex_usage_refresh"),
+        patch.object(svc._process_registry, "pop_stale_killed", return_value=mode == "registry"),
+    ):
+        if mode == "nonstream":
+            response = await svc.execute(request)
+        else:
+            response = await svc.execute_streaming(request)
+        await asyncio.gather(*svc._stream_close_tasks)
+    assert response.result == {"timeout": "", "empty_final": before}.get(mode, final)
+    assert response.session_id == "sess-1"
+    assert response.stream_fallback is (mode == "fallback")
+    assert response.is_error is (mode in {"error", "timeout"})
+    assert response.timed_out is (mode == "timeout")
+    assert response.stale_killed is (mode in {"stale", "registry"})
+    assert response.exit_after_answer == flag
+    assert getattr(response, "text_before_result", "") == ""
+
+
+@pytest.mark.parametrize(
+    ("fragments", "expected"),
+    [
+        pytest.param(("\n\n",), "", id="whitespace-only"),
+        pytest.param(("[button:Old]",), "", id="button-only"),
+        pytest.param(("A", "\n"), "A\n\nB", id="whitespace-between-tools"),
+    ],
+)
+async def test_streaming_text_before_result_skips_invisible_fragments(fragments, expected):
+    from ductor_bot.cli.stream_events import AssistantTextDelta, ResultEvent
+    from ductor_bot.orchestrator.flows import _finish_normal
+
+    svc = _make_service()
+
+    async def fake_stream(**_kwargs):
+        for fragment in fragments:
+            yield AssistantTextDelta(type="assistant", text=fragment)
+            yield ToolUseEvent(type="assistant", tool_name="Read")
+        yield AssistantTextDelta(type="assistant", text="B")
+        yield ResultEvent(type="result", result="B", session_id="sess-1")
+
+    with patch(
+        "ductor_bot.cli.service.create_cli", return_value=MagicMock(send_streaming=fake_stream)
+    ):
+        response = await svc.execute_streaming(AgentRequest(prompt="hello", chat_id=1))
+    assert response.result == "B"
+    result = _finish_normal(response)
+    assert result.text == "B"
+    assert result.full_text == expected

@@ -1192,3 +1192,77 @@ def test_import_strips_hooks_after_unclosed_fence(setup_import, suffix) -> None:
 
     entries = next(file.entries for file in importer.plan() if file.provider == "claude")
     assert entries[-1].text == body
+
+
+@pytest.mark.parametrize(
+    ("live_text", "final_text", "transcript", "expected"),
+    [
+        ("Before.\n\nFinal.", "Final.", "Final.", 0),
+        ("Before.\n\nFinal.", "Final.", "Before.\n\nFinal.", 1),
+        ("Before.\n\nFinal.", "Final.", "Different.", 1),
+        ("Final.", None, "Final.", 0),
+        ("Before.\n\nFinal.", None, "Final.", 1),
+    ],
+)
+def test_import_full_text_matches_only_final_text(
+    setup_import,
+    live_text,
+    final_text,
+    transcript,
+    expected,
+):
+    paths, config = setup_import
+    importer = TranscriptImporter(paths, config)
+    source = next(file.path for file in importer.plan() if file.provider == "claude")
+    source.write_text("")
+    add_rows(
+        source,
+        [{"type": "assistant", "message": {"content": [{"type": "text", "text": transcript}]}}],
+    )
+    tid = "111.7"
+    saved = importer.history._append(tid, Entry("bot", "telegram", live_text))
+    if final_text is not None:
+        importer.history._write_metadata(
+            importer.history._metadata_path(tid),
+            saved.id,
+            {
+                "final_text": final_text,
+            },
+        )
+    planned = next(file for file in importer.plan() if file.provider == "claude")
+    assert len(planned.entries) == expected
+    imported = next(file for file in importer.run() if file.provider == "claude")
+    assert len(imported.entries) == expected
+
+
+def test_locked_recheck_matches_new_full_text_entry(setup_import, monkeypatch):
+    paths, config = setup_import
+    importer = TranscriptImporter(paths, config)
+    source = next(file.path for file in importer.plan() if file.provider == "claude")
+    source.write_text("")
+    add_rows(
+        source,
+        [{"type": "assistant", "message": {"content": [{"type": "text", "text": "Final."}]}}],
+    )
+    plan = importer.plan
+
+    def record_after_planning():
+        files = plan()
+        planned = next(file for file in files if file.provider == "claude")
+        assert len(planned.entries) == 1
+        tid = "111.7"
+        saved = importer.history._append(tid, Entry("bot", "telegram", "Before.\n\nFinal."))
+        importer.history._write_metadata(
+            importer.history._metadata_path(tid),
+            saved.id,
+            {
+                "final_text": "Final.",
+            },
+        )
+        return files
+
+    with monkeypatch.context() as context:
+        context.setattr(importer, "plan", record_after_planning)
+        saved = next(file for file in importer.run() if file.provider == "claude")
+    assert len(saved.entries) == 0
+    assert sum(len(file.entries) for file in importer.run()) == 0

@@ -133,7 +133,7 @@ class HistoryRecorder:
                     Entry(
                         role="bot",
                         source=source,
-                        text=result.text,
+                        text=result.full_text or result.text,
                         id=turn["reply_entry_id"] if turn else new_id(),
                         turn_id=turn["turn_id"] if turn else None,
                         status=status if source == "web" else None,
@@ -149,6 +149,7 @@ class HistoryRecorder:
                         if result.buttons is not None
                         else None
                     ),
+                    final_text=extract_button_rows(result.text)[0] if result.full_text else None,
                 )
                 result._chat_log_entry_id = saved.id
             if result is not None and result.exit_notice:

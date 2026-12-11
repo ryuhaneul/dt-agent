@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from ductor_bot.chat_log.history import Entry
 from ductor_bot.chat_log.ids import from_tid, history_filename, new_id, timestamp, to_tid
 from ductor_bot.chat_log.recorder import ChatLogTurn, chat_log_source, chat_log_turn
+from ductor_bot.files.tags import dedupe_file_tags
 from ductor_bot.i18n import LANGUAGES
 from ductor_bot.i18n.loader import TranslationStore
 from ductor_bot.infra.atomic_io import complete_write
@@ -893,7 +894,11 @@ class WebTurns:
                     )
                     if status != "error" and aborted:
                         status = "aborted"
-                    partial = result.text or partial
+                    partial = (
+                        dedupe_file_tags(result.full_text)
+                        if status == "ok" and result.full_text
+                        else result.text or partial
+                    )
                 finally:
                     chat_log_turn.reset(turn_token)
                     chat_log_source.reset(source_token)

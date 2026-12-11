@@ -125,6 +125,10 @@ class HistoryStore:
                 or not (
                     isinstance(item.get("buttons"), list)
                     or (item.keys() == {"id", "activity"} and isinstance(item["activity"], list))
+                    or (
+                        item.keys() <= {"id", "activity", "final_text"}
+                        and isinstance(item.get("final_text"), str)
+                    )
                 )
             ):
                 logger.warning("Skipping corrupt history metadata %s:%d", path.name, line_no)
@@ -140,6 +144,7 @@ class HistoryStore:
                     "selector_revision",
                     "mirror_revision",
                     "display_markdown",
+                    "final_text",
                 )
                 if key in item
             }
@@ -149,11 +154,18 @@ class HistoryStore:
         return result
 
     def _append_metadata(
-        self, tid: str, entry_id: str, buttons: Sequence[Sequence[Mapping[str, object]]]
+        self,
+        tid: str,
+        entry_id: str,
+        buttons: Sequence[Sequence[Mapping[str, object]]] | None,
+        final_text: str | None = None,
     ) -> None:
-        self._update_metadata(
-            tid, entry_id, {"buttons": [[dict(button) for button in row] for row in buttons]}
-        )
+        updates: dict[str, object] = {}
+        if buttons is not None:
+            updates["buttons"] = [[dict(button) for button in row] for row in buttons]
+        if final_text is not None:
+            updates["final_text"] = final_text
+        self._update_metadata(tid, entry_id, updates)
 
     @staticmethod
     def _write_metadata(path: Path, entry_id: str, metadata: Mapping[str, object]) -> None:
@@ -207,6 +219,7 @@ class HistoryStore:
             current = records.get(entry_id)
             if only_if_missing and current is not None and "buttons" in current:
                 current.pop("activity", None)
+                current.pop("final_text", None)
                 return current
             if claim and (
                 current is None or "buttons" not in current or current.get("answered") is not None
@@ -222,7 +235,7 @@ class HistoryStore:
                     if key not in {"buttons", "telegram_html_text"}
                 }
             metadata = {**(current or {}), **updates}
-            if "activity" not in updates:
+            if "activity" not in updates and updates.keys() != {"final_text"}:
                 metadata = {"buttons": [], **metadata}
             if "text" in updates:
                 metadata["selector_revision"] = (current or {}).get("selector_revision", 0) + 1
@@ -243,6 +256,7 @@ class HistoryStore:
                 logger.warning("History metadata compaction failed: %s", type(exc).__name__)
             # Keep the metadata returned to existing callers and event publishers unchanged.
             metadata.pop("activity", None)
+            metadata.pop("final_text", None)
             return metadata
 
     def _publish_metadata(self, tid: str, entry_id: str, metadata: dict[str, Any]) -> None:
@@ -448,8 +462,10 @@ class HistoryStore:
         """Read selector and mirror metadata, with activity available to message history."""
         async with self._lock(tid):
             records = await asyncio.to_thread(self._read_metadata, self._metadata_path(tid))
+        for metadata in records.values():
+            metadata.pop("final_text", None)
         if include_activity:
-            return records
+            return {entry_id: metadata for entry_id, metadata in records.items() if metadata}
         return {
             entry_id: {key: value for key, value in metadata.items() if key != "activity"}
             for entry_id, metadata in records.items()
@@ -575,11 +591,12 @@ class HistoryStore:
         tid: str,
         entry: Entry,
         buttons: Sequence[Sequence[Mapping[str, object]]] | None = None,
+        final_text: str | None = None,
     ) -> Entry:
         path = self._path(tid)
         with exclusive_file_lock(path):
-            if buttons is not None:
-                self._append_metadata(tid, entry.id, buttons)
+            if buttons is not None or final_text is not None:
+                self._append_metadata(tid, entry.id, buttons, final_text)
             size = path.stat().st_size if path.exists() else 0
             cached = self._sequences.get(tid)
             if cached is None or cached[1] != size:
@@ -624,6 +641,7 @@ class HistoryStore:
         entry: Entry,
         *,
         buttons: Sequence[Sequence[Mapping[str, object]]] | None = None,
+        final_text: str | None = None,
     ) -> Entry:
         tid = to_tid(key) if isinstance(key, SessionKey) else key
         if entry.role != "user" and not entry.imported:
@@ -632,7 +650,9 @@ class HistoryStore:
             if buttons is None:
                 buttons = extracted
         async with self._lock(tid):
-            if buttons is None:
+            if final_text is not None:
+                saved = await complete_write(self._append, tid, entry, buttons, final_text)
+            elif buttons is None:
                 saved = await complete_write(self._append, tid, entry)
             else:
                 saved = await complete_write(self._append, tid, entry, buttons)

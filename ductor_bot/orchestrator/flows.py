@@ -23,12 +23,14 @@ from ductor_bot.cli.timeout_controller import TimeoutConfig as TCConfig
 from ductor_bot.cli.timeout_controller import TimeoutController
 from ductor_bot.cli.types import AgentRequest, AgentResponse
 from ductor_bot.config import NULLISH_TEXT_VALUES, resolve_timeout
+from ductor_bot.files.tags import FILE_PATH_RE, path_from_file_tag
 from ductor_bot.heartbeat.models import HeartbeatOutcome, HeartbeatStatus
 from ductor_bot.i18n import t
 from ductor_bot.infra.inflight import InflightTurn
 from ductor_bot.infra.input_context import add_input_wait, current_input_context
 from ductor_bot.log_context import set_log_context
 from ductor_bot.messenger.queue_context import current_queue_context
+from ductor_bot.messenger.telegram.buttons import extract_button_rows, strip_button_syntax
 from ductor_bot.multiagent.session_gate import GateCancelled
 from ductor_bot.orchestrator.hooks import HookContext, persona_setup_suffix
 from ductor_bot.orchestrator.registry import OrchestratorResult
@@ -869,6 +871,21 @@ def _session_age_note(session: SessionData, warning_hours: int) -> str:
     return "\n\n---\n" + t("session.age_warning", age=age_label)
 
 
+def _full_reply_text(prefix: str, text: str, *, tag: str = "") -> str:
+    prefix = strip_button_syntax(prefix)
+    if not prefix.strip():
+        return ""
+    candidate = f"{tag}{prefix}\n\n{text}"
+    if extract_button_rows(candidate)[1] != extract_button_rows(f"{tag}{text}")[1]:
+        return ""
+    try:
+        for file_tag in FILE_PATH_RE.findall(candidate):
+            path_from_file_tag(file_tag)
+    except ValueError:
+        return ""
+    return candidate
+
+
 def _finish_normal(
     response: AgentResponse,
     session: SessionData | None = None,
@@ -900,6 +917,11 @@ def _finish_normal(
         stream_fallback=response.stream_fallback,
         model_name=model_name,
         duration_ms=response.duration_ms,
+        full_text=(
+            _full_reply_text(response.text_before_result, text)
+            if response.result.strip() and response.exit_after_answer is None
+            else ""
+        ),
     )
 
 
@@ -1270,7 +1292,15 @@ async def _named_streaming_turn(  # noqa: PLR0913
             key.chat_id, session_name, response.session_id or ""
         )
         notice = _exit_notice(response)
-        return OrchestratorResult(text=f"{tag}{shown.result}", exit_notice=notice)
+        return OrchestratorResult(
+            text=f"{tag}{shown.result}",
+            exit_notice=notice,
+            full_text=(
+                _full_reply_text(shown.text_before_result, shown.result, tag=tag)
+                if shown.result.strip() and not notice
+                else ""
+            ),
+        )
     finally:
         _end_named_turn(orch, turn)
 

@@ -156,3 +156,11 @@ class TestPathFromFileTag:
         with patch("ductor_bot.files.tags.is_windows", return_value=False):
             path = path_from_file_tag("/home/user/.ductor/workspace/file.txt")
         assert path == Path("/home/user/.ductor/workspace/file.txt")
+
+
+def test_dedupe_file_tags_keeps_first_normalized_path_and_other_text():
+    from ductor_bot.files.tags import dedupe_file_tags
+
+    text = "Here <file:/tmp/a.txt> then <file:/tmp/b.txt> <file:/tmp/a.txt> and <file:file:///tmp/b.txt>."
+    assert dedupe_file_tags(text) == "Here <file:/tmp/a.txt> then <file:/tmp/b.txt>  and ."
+    assert dedupe_file_tags("No tags here.\n\n") == "No tags here.\n\n"

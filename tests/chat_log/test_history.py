@@ -977,3 +977,45 @@ async def test_topic_delete_keeps_selector_lock_during_waiter_handoff(tmp_path, 
     finally:
         await asyncio.wait_for(waiter, 1)
         lock.release()
+
+
+@pytest.mark.parametrize("with_buttons", [False, True])
+async def test_final_text_metadata_survives_updates_without_public_exposure(
+    tmp_path,
+    monkeypatch,
+    with_buttons,
+):
+    hub = EventHub()
+    queue = hub.subscribe()
+    store = HistoryStore(tmp_path, hub)
+    tid = "1.7"
+    buttons = [[{"text": "New", "callback_data": "New"}]]
+    text = "Before.\n\nFinal." + (" [button:New]" if with_buttons else "")
+    saved = await store.append(tid, Entry("bot", "web", text), final_text="Final.")
+    initial = {"buttons": buttons} if with_buttons else {}
+    assert (await store.metadata(tid)).get(saved.id, {}) == initial
+    assert (await store.metadata(tid, include_activity=True)).get(saved.id, {}) == initial
+    assert "final_text" not in queue.get_nowait()["entry"]
+    activity = [{"type": "tool", "name": "Read", "seq": 1, "offset": 0}]
+    await store.record_activity(tid, saved.id, activity)
+    assert (await store.metadata(tid, include_activity=True))[saved.id] == {
+        **initial,
+        "activity": activity,
+    }
+    updated = await store.record_buttons(tid, saved.id, buttons, only_if_missing=True)
+    assert updated == {"buttons": buttons}
+    monkeypatch.setattr("ductor_bot.chat_log.history._METADATA_COMPACT_BYTES", 1)
+    await store.record_mirror_revision(tid, saved.id, 2)
+    restarted = HistoryStore(tmp_path)
+    expected = {"buttons": buttons, "activity": activity, "mirror_revision": 2}
+    assert (await restarted.metadata(tid, include_activity=True))[saved.id] == expected
+    assert json.loads(store._metadata_path(tid).read_text()) == {
+        "id": saved.id,
+        "final_text": "Final.",
+        **expected,
+    }
+    assert "final_text" not in asdict(saved)
+    assert all(
+        "final_text" not in event.get("meta", {})
+        for event in [queue.get_nowait() for _ in range(queue.qsize())]
+    )
