@@ -42,6 +42,7 @@ def parse_codex_jsonl(raw: str, *, private_output: bool = False) -> tuple[str, s
     """
     lines = raw.strip().splitlines()
     result_parts: list[str] = []
+    seen_agent_messages: set[str] = set()
     thread_id: str | None = None
     saw_usage = False
 
@@ -61,6 +62,8 @@ def parse_codex_jsonl(raw: str, *, private_output: bool = False) -> tuple[str, s
         # if the model emits it before calling a tool.
         if _is_tool_item(data) and data.get("type") == "item.started":
             result_parts.clear()
+        if _is_duplicate_agent_message(data, seen_agent_messages):
+            continue
         _extract_text(data, result_parts)
 
     return "\n".join(result_parts).strip(), thread_id, saw_usage
@@ -119,6 +122,26 @@ def _is_tool_item(data: dict[str, Any]) -> bool:
         return False
     item_type = item.get("type", "")
     return item_type in _CODEX_ITEM_TOOL_MAP or item_type == "mcp_tool_call"
+
+
+def _is_duplicate_agent_message(data: dict[str, Any], seen: set[str]) -> bool:
+    """Ignore exact repeats within a turn, resetting at tool starts."""
+    event_type = data.get("type")
+    if event_type == "turn.started" or (event_type == "item.started" and _is_tool_item(data)):
+        seen.clear()
+    if event_type != "item.completed":
+        return False
+
+    item = data.get("item")
+    if not isinstance(item, dict) or item.get("type") != "agent_message":
+        return False
+    text = item.get("text")
+    if not isinstance(text, str) or not text:
+        return False
+    if text in seen:
+        return True
+    seen.add(text)
+    return False
 
 
 def _extract_text(data: dict[str, Any], parts: list[str]) -> None:
@@ -188,8 +211,10 @@ _CODEX_TOOL_KINDS: dict[str, ToolKind] = {
 }
 
 
-def parse_codex_stream_event(line: str) -> list[StreamEvent]:
-    """Parse a single Codex JSONL line into normalised stream events."""
+def parse_codex_stream_event(
+    line: str, *, seen_agent_messages: set[str] | None = None
+) -> list[StreamEvent]:
+    """Parse one JSONL line, optionally deduplicating with per-stream state."""
     stripped = line.strip()
     if not stripped:
         return []
@@ -199,6 +224,8 @@ def parse_codex_stream_event(line: str) -> list[StreamEvent]:
         logger.warning("Codex line unparseable: %s", stripped[:100])
         return []
 
+    if seen_agent_messages is not None and _is_duplicate_agent_message(data, seen_agent_messages):
+        return []
     return _dispatch_codex_event(data)
 
 

@@ -223,6 +223,7 @@ Claude Code records its system prompt at session start and at compaction (`--sys
 ### Codex
 
 - fresh runs use `codex exec --json --color never --skip-git-repo-check`
+- streaming and batch parsing ignore exactly repeated completed agent-message text within each turn, resetting the comparison at turn starts and at the start of tool items the parser recognizes
 - resumed runs use `codex exec resume [--json] -- <session_id>` and do not go through the same `--color never --skip-git-repo-check` path
 - sandbox/approval flag selection from `permission_mode`
 - reasoning effort via `-c model_reasoning_effort=...`

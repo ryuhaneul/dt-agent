@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import json
+from unittest.mock import MagicMock
 
+import pytest
+
+from ductor_bot.cli.base import CLIConfig
 from ductor_bot.cli.codex_events import parse_codex_jsonl, parse_codex_stream_event
+from ductor_bot.cli.codex_provider import CodexCLI
+from ductor_bot.cli.executor import SubprocessResult
 from ductor_bot.cli.stream_events import (
     AssistantTextDelta,
     ResultEvent,
@@ -84,6 +90,130 @@ def test_unparseable_lines_skipped() -> None:
     )
     text, _, _ = parse_codex_jsonl(raw)
     assert text == "OK"
+
+
+_TOOL_START = {"type": "item.started", "item": {"type": "command_execution", "id": "tool"}}
+_TOOL_END = {"type": "item.completed", "item": {"type": "command_execution", "id": "tool"}}
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["jsonl", "stream"])
+@pytest.mark.parametrize(
+    ("records", "expected_jsonl", "expected_stream"),
+    [
+        pytest.param([{"type": "turn.started"}, "Answer"], ["Answer"], ["Answer"], id="single"),
+        pytest.param(
+            [{"type": "turn.started"}, "Checking.", "Answer", "Answer"],
+            ["Checking.", "Answer"],
+            ["Checking.", "Answer"],
+            id="duplicate-new-id",
+        ),
+        pytest.param(["Answer", "Answer"], ["Answer"], ["Answer"], id="duplicate-no-start"),
+        pytest.param(
+            [
+                {"type": "turn.started"},
+                "Answer",
+                {"type": "turn.completed"},
+                {"type": "turn.started"},
+                "Answer",
+            ],
+            ["Answer", "Answer"],
+            ["Answer", "Answer"],
+            id="different-turns",
+        ),
+        pytest.param(
+            [{"type": "turn.started"}, "Checking.", "Answer"],
+            ["Checking.", "Answer"],
+            ["Checking.", "Answer"],
+            id="different-texts",
+        ),
+        pytest.param(
+            ["Answer ", "Answer"],
+            ["Answer ", "Answer"],
+            ["Answer ", "Answer"],
+            id="exact-match-only",
+        ),
+        pytest.param(
+            ["Answer", _TOOL_START, "Answer"],
+            ["Answer"],
+            ["Answer", "Answer"],
+            id="same-text-across-tool-start",
+        ),
+        pytest.param(
+            [{"type": "turn.started"}, "A", _TOOL_START, _TOOL_END, "A"],
+            ["A"],
+            ["A", "A"],
+            id="same-text-after-tool",
+        ),
+        pytest.param(
+            [{"type": "turn.started"}, "A", _TOOL_START, _TOOL_END, "B", "A"],
+            ["B", "A"],
+            ["A", "B", "A"],
+            id="different-texts-after-tool",
+        ),
+        pytest.param(
+            [{"type": "turn.started"}, "A", "B", _TOOL_START, _TOOL_END, "A"],
+            ["A"],
+            ["A", "B", "A"],
+            id="different-texts-before-tool",
+        ),
+        pytest.param(
+            [{"type": "turn.started"}, "Checking.", _TOOL_START, _TOOL_END, "Answer", "Answer"],
+            ["Answer"],
+            ["Checking.", "Answer"],
+            id="duplicate-after-tool",
+        ),
+        pytest.param(
+            [
+                {"type": "turn.started"},
+                "Answer",
+                {"type": "item.started", "item": {"type": "tool_call", "id": "call"}},
+                "Answer",
+            ],
+            ["Answer"],
+            ["Answer"],
+            id="recovered-after-unknown-tool-start",
+        ),
+    ],
+)
+async def test_completed_agent_message_deduplication(
+    monkeypatch: pytest.MonkeyPatch,
+    records: list[str | dict[str, object]],
+    expected_jsonl: list[str],
+    expected_stream: list[str],
+    streaming: bool,
+) -> None:
+    lines = [json.dumps({"type": "thread.started", "thread_id": "th-1"})]
+    for index, record in enumerate(records):
+        data = record
+        if isinstance(record, str):
+            data = {
+                "type": "item.completed",
+                "item": {"type": "agent_message", "id": f"item_{index}", "text": record},
+            }
+        lines.append(json.dumps(data))
+    lines.append(json.dumps({"type": "turn.completed", "usage": {"output_tokens": 10}}))
+
+    async def stream(*, line_handler, post_handler, **_kwargs):
+        for line in lines:
+            async for event in line_handler(line):
+                yield event
+        async for event in post_handler(SubprocessResult(MagicMock(returncode=0), b"")):
+            yield event
+
+    monkeypatch.setattr("ductor_bot.cli.codex_provider.run_streaming_subprocess", stream)
+    cli = CodexCLI(CLIConfig(provider="codex"))
+    # Repeat with the same session to ensure state never leaks across calls.
+    for _ in range(2):
+        if streaming:
+            events = [event async for event in cli.send_streaming("hello", resume_session="th-1")]
+            assert [
+                event.text for event in events if isinstance(event, AssistantTextDelta)
+            ] == expected_stream
+            assert events[-1] == ResultEvent(
+                type="result", result="\n".join(expected_stream), session_id="th-1", returncode=0
+            )
+        else:
+            assert parse_codex_jsonl("\n".join(lines)) == ("\n".join(expected_jsonl), "th-1", True)
 
 
 # -- parse_codex_stream_event (single line) --

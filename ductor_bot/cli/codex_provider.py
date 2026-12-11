@@ -216,13 +216,16 @@ class CodexCLI(BaseCLI):
 
         state = _StreamState()
         thinking_filter = CodexThinkingFilter()
+        seen_agent_messages: set[str] = set()
         stdout_lines: list[str] = []
 
         async def line_handler(line: str) -> AsyncGenerator[StreamEvent, None]:
             stdout_lines.append(line)
             if not line:
                 return
-            for raw_event in parse_codex_stream_event(line):
+            for raw_event in parse_codex_stream_event(
+                line, seen_agent_messages=seen_agent_messages
+            ):
                 for event in thinking_filter.process(raw_event):
                     state.track(event)
                     yield event
