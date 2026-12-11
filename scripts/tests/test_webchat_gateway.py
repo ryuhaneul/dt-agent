@@ -293,6 +293,22 @@ class GatewayTests(unittest.TestCase):
             self.assertNotIn(".env.shared", block)
             self.assertNotIn("BROWSER_TOKEN", block)
 
+    def test_compose_restarts_crowdsec_always_and_other_services_unless_stopped(self):
+        compose = (ROOT / "compose.yaml").read_text()
+        policies = {
+            "ductor-bot": "unless-stopped",
+            "browser": "unless-stopped",
+            "dt-webchat-web": "unless-stopped",
+            "dt-webchat-npm": "unless-stopped",
+            "dt-webchat-crowdsec": "always",
+        }
+        for service, policy in policies.items():
+            with self.subTest(service=service):
+                block = re.search(
+                    rf"(?ms)^  {re.escape(service)}:\n(.*?)(?=^\S|^  [\w-]+:|\Z)", compose
+                ).group(1)
+                self.assertEqual(re.findall(r"(?m)^    restart: (\S+)$", block), [policy])
+
     def test_http_top_direct_normalizes_ips_and_keeps_acme_exception(self):
         rendered = GW.render_http_top(config())
         self.assertIn("default 0;", rendered)

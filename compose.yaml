@@ -124,7 +124,7 @@ services:
   dt-webchat-crowdsec:
     profiles: ["webchat"]
     image: docker.io/crowdsecurity/crowdsec:v1.7.8@sha256:2f527c9bb8b367120eb08b82890aa912ce96bfa1ada93dda0721700e4b4e0dde
-    restart: unless-stopped
+    restart: always
     networks: [dtw-gateway-net]
     environment:
       TZ: ${TZ:-UTC}
