@@ -224,12 +224,13 @@ def render_crs_after(config: dict[str, Any]) -> str:
     return "".join(result)
 
 
-def render_crs_setup() -> str:
-    return """SecAction "id:900990,phase:1,pass,t:none,nolog,setvar:tx.crs_setup_version=400"
-SecAction "id:900000,phase:1,pass,t:none,nolog,setvar:tx.blocking_paranoia_level=1"
-SecAction "id:900001,phase:1,pass,t:none,nolog,setvar:tx.detection_paranoia_level=1"
-SecAction "id:900110,phase:1,pass,t:none,nolog,setvar:tx.inbound_anomaly_score_threshold=5,setvar:tx.outbound_anomaly_score_threshold=5"
-SecAction "id:900200,phase:1,pass,t:none,nolog,setvar:'tx.allowed_methods=GET HEAD POST OPTIONS PUT PATCH DELETE'"
+def render_crs_config() -> str:
+    # Loaded after the hub setup file and before CRS initialization. Use DTW
+    # plugin IDs so a legacy DTW setup file can still be loaded alongside it.
+    return """SecAction "id:9600104,phase:1,pass,t:none,nolog,setvar:tx.blocking_paranoia_level=1"
+SecAction "id:9600105,phase:1,pass,t:none,nolog,setvar:tx.detection_paranoia_level=1"
+SecAction "id:9600106,phase:1,pass,t:none,nolog,setvar:tx.inbound_anomaly_score_threshold=5,setvar:tx.outbound_anomaly_score_threshold=5"
+SecAction "id:9600107,phase:1,pass,t:none,nolog,setvar:'tx.allowed_methods=GET HEAD POST OPTIONS PUT PATCH DELETE'"
 """
 
 
@@ -685,7 +686,10 @@ class Gateway:
                 self.execute(service, "cscli", "scenarios", "remove", scenario, "--force")
                 changed = True
         for path, content in (
-            ("/var/lib/crowdsec/data/crs-setup.conf", render_crs_setup()),
+            (
+                "/var/lib/crowdsec/data/crs-plugins/dtw/dtw-config.conf",
+                render_crs_config(),
+            ),
             (
                 "/var/lib/crowdsec/data/crs-plugins/dtw/dtw-after.conf",
                 render_crs_after(self.config),

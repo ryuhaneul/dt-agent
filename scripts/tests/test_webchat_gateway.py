@@ -389,9 +389,9 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(appsec.count("- CancelAlert()"), 2)
         self.assertEqual(appsec.count("- SendAlert()"), 1)
         self.assertIn('!any(evt.Appsec.MatchedRules, #.name == "native_rule:913100")', appsec)
-        self.assertEqual(len(GW.render_crs_setup().splitlines()), 5)
+        self.assertEqual(len(GW.render_crs_config().splitlines()), 4)
         self.assertIn(
-            "allowed_methods=GET HEAD POST OPTIONS PUT PATCH DELETE", GW.render_crs_setup()
+            "allowed_methods=GET HEAD POST OPTIONS PUT PATCH DELETE", GW.render_crs_config()
         )
         self.assertIn("crowdsecurity/appsec-default\n  - custom/dtw-crs", GW.render_acquisition())
 
@@ -1145,6 +1145,41 @@ class GatewayTests(unittest.TestCase):
             self.gateway.crowdsec()
         compose.assert_not_called()
         probe.assert_called_once_with("synthetic")
+
+    def test_crowdsec_syncs_crs_plugin_without_writing_hub_setup(self):
+        self.gateway.state.mkdir(parents=True)
+        GW.atomic_write(self.gateway.state / "bouncer.key", "synthetic")
+        replies = [
+            completed("crowdsecurity/appsec-crs,enabled"),
+            completed(),
+            completed("name,ip\ndt-webchat-npm,198.51.100.7\n"),
+        ]
+        with (
+            patch.object(self.gateway, "execute", side_effect=replies),
+            patch.object(self.gateway, "sync_file", return_value=False) as sync,
+            patch.object(self.gateway, "probe_appsec"),
+        ):
+            self.gateway.crowdsec()
+        files = {
+            path: content
+            for service, path, content in (call.args for call in sync.call_args_list)
+            if service == "dt-webchat-crowdsec"
+        }
+        with self.subTest("plugin config"):
+            path = "/var/lib/crowdsec/data/crs-plugins/dtw/dtw-config.conf"
+            self.assertIn(path, files)
+            content = files[path]
+            for setting in (
+                "tx.blocking_paranoia_level=1",
+                "tx.detection_paranoia_level=1",
+                "tx.inbound_anomaly_score_threshold=5",
+                "tx.outbound_anomaly_score_threshold=5",
+                "tx.allowed_methods=GET HEAD POST OPTIONS PUT PATCH DELETE",
+            ):
+                self.assertIn(setting, content)
+            self.assertNotIn("tx.crs_setup_version", content)
+        with self.subTest("hub setup"):
+            self.assertNotIn("/var/lib/crowdsec/data/crs-setup.conf", files)
 
     def test_crowdsec_changed_installs_crs_removes_scenarios_and_restarts(self):
         self.gateway.state.mkdir(parents=True)
