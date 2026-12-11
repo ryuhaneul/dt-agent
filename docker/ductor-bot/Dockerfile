@@ -25,8 +25,13 @@ RUN echo "cli-cachebust=${CACHEBUST}" && npm install -g @anthropic-ai/claude-cod
 # missing optional package as success, e.g. when a build runs between the publish
 # of the main package and its platform packages. Check the binary and retry.
 # Revalidate cached registry metadata on each attempt.
-RUN for attempt in 1 2 3 4 5 6 7 8 9 10; do \
-      npm install -g --prefer-online @openai/codex && codex --version && exit 0; \
+ARG DUCTOR_CODEX_VERSION=
+RUN case "${DUCTOR_CODEX_VERSION:-}" in \
+      *[!0-9A-Za-z.-]*) echo "Invalid DUCTOR_CODEX_VERSION: use only letters, digits, dots and hyphens" >&2; exit 1 ;; \
+    esac; \
+    codex_package="@openai/codex${DUCTOR_CODEX_VERSION:+@${DUCTOR_CODEX_VERSION}}"; \
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do \
+      npm install -g --prefer-online "$codex_package" && codex --version && exit 0; \
       echo "codex CLI not usable (attempt ${attempt}/10)" >&2; \
       [ "${attempt}" -lt 10 ] && sleep 60; \
     done; \

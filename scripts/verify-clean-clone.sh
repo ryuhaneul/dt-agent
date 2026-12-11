@@ -1931,7 +1931,7 @@ PYSUBINJECT
     echo "PASS (sub-agents token) original stat unchanged: $original_stat"
 }
 
-unset DUCTOR_HOME DUCTOR_EXTRAS DUCTOR_CLAUDE_AUTO_MEMORY DUCTOR_WEBHOOK_BIND DUCTOR_API_BIND BROWSER_TOKEN TZ
+unset DUCTOR_HOME DUCTOR_EXTRAS DUCTOR_CLAUDE_AUTO_MEMORY DUCTOR_CODEX_VERSION DUCTOR_WEBHOOK_BIND DUCTOR_API_BIND BROWSER_TOKEN TZ
 while IFS= read -r variable; do
     unset "$variable"
 done < <(env | sed -n 's/^\(COMPOSE_[A-Z_]*\)=.*/\1/p')

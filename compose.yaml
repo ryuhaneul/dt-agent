@@ -19,6 +19,7 @@
 #   DUCTOR_HOME  — path to ~/.ductor on the host (default: ~/.ductor)
 #   DUCTOR_UID   — image user UID (default: 1000)
 #   DUCTOR_GID   — image user GID (default: 1000)
+#   DUCTOR_CODEX_VERSION — Codex CLI version to build into the image (default: latest)
 
 services:
   ductor-bot:
@@ -30,6 +31,7 @@ services:
         DUCTOR_GID: "${DUCTOR_GID:-1000}"
         DUCTOR_EXTRAS: "${DUCTOR_EXTRAS:-}"
         DUCTOR_CLAUDE_AUTO_MEMORY: "${DUCTOR_CLAUDE_AUTO_MEMORY:-}"
+        DUCTOR_CODEX_VERSION: "${DUCTOR_CODEX_VERSION:-}"
     container_name: ductor-bot
     restart: unless-stopped
     init: true
