@@ -59,6 +59,7 @@ class _QueuedTurn:
     text: str
     identity: ChatLogTurn
     mirror_user: bool = True
+    display_text: str | None = None
     received: str = field(default_factory=timestamp)
     phase: str = "queued"
     started_at: str | None = None
@@ -322,7 +323,7 @@ class WebTurns:
             {
                 "turn_id": turn_id,
                 "phase": state.phase,
-                "text": state.text,
+                "text": state.text if state.display_text is None else state.display_text,
                 "user_entry_id": state.identity["user_entry_id"],
                 "received": state.received,
                 "started_at": state.started_at,
@@ -385,7 +386,13 @@ class WebTurns:
             "user_entry_id": new_id(),
             "reply_entry_id": new_id(),
         }
-        state = _QueuedTurn(tid, text, turn, mirror_user=mirror_user)
+        state = _QueuedTurn(
+            tid,
+            text,
+            turn,
+            display_text=attachments.caption if attachments is not None else None,
+            mirror_user=mirror_user,
+        )
         async with self._admission_lock:
             if tid in self.blocked:
                 raise OSError("Topic no longer accepts turns")

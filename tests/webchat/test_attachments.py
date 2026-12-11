@@ -341,6 +341,47 @@ async def test_attachments_join_existing_fifo_queue(conversation):
         await ws.close()
 
 
+@pytest.mark.parametrize("caption", ["Read this file", "", None], ids=["caption", "empty", "plain"])
+async def test_queued_snapshot_uses_user_text(conversation, caption):
+    h = conversation
+    ids = [await upload_via_bridge(h)] if caption is not None else []
+    text = caption if caption is not None else "Plain message"
+    lock = h.pool.get(h.key.lock_key)
+    ws = await h.client.ws_connect("/webchat/v1/events", headers=headers())
+    try:
+        async with lock:
+            response = await attachment_post(h, ids, text=text)
+            assert response.status == 202
+            turn_id = (await response.json())["turn_id"]
+            await receive_until(ws, lambda event: event.get("phase") == "queued")
+            topics = await h.client.get("/webchat/v1/topics", headers=headers())
+            assert topics.status == 200
+            topic = next(
+                item for item in (await topics.json())["topics"] if item["tid"] == "-123.7"
+            )
+            queued = topic["turns"][0]
+            assert queued["turn_id"] == turn_id
+            assert queued["phase"] == "queued"
+            assert not h.calls
+            path = h.paths.webchat_dir / "queue_journal.jsonl"
+            prompt = json.loads(path.read_text())["text"]
+        await receive_until(ws, lambda event: event.get("phase") == "done")
+    finally:
+        await ws.close()
+    assert len(h.calls) == 1
+    assert h.calls[0][1] == prompt
+    if ids:
+        assert "[INCOMING FILE]" in prompt
+        assert "Original filename: report.md" in prompt
+        if caption:
+            assert f"User message: {caption}" in prompt
+        else:
+            assert "User message:" not in prompt
+    else:
+        assert prompt == text
+    assert queued["text"] == text
+
+
 @pytest.mark.parametrize("restart", [False, True])
 @pytest.mark.parametrize("cancelled", [False, True])
 async def test_rejected_attachment_admission_allows_same_upload_retry(
