@@ -25,6 +25,7 @@ let settings={max_file_bytes:2*1024**3,max_files_per_message:10,chunk_bytes:1024
 const draftTopic={...topic,tid:'123.8',topic_id:8,name:'Other draft'};
 const composerDraft='Send this\nmultiline draft\nnow';
 let composerCheck=false;
+let queuedTurns=[];
 let emptyHistoryEnabled=false,historyEnabled=false,dropAfterAck=false,holdPut=false,releasePut=null,settingsPuts=0;
 let chunkError=null, completeError=null;
 const putOffsets=[];
@@ -41,7 +42,7 @@ await page.route('**/api/**',async route=>{
   requests.push({p,method});
   if(p==='/i18n')return response(route,{lang:'ko',strings:cfg.strings});
   if(p==='/auth/state')return response(route,{authenticated:true,csrf:'fixture-csrf',bridge_up:true,password_configured:true,totp_configured:true});
-  if(p==='/topics')return response(route,{topics:composerCheck?[topic,draftTopic]:[topic]});
+  if(p==='/topics')return response(route,{topics:composerCheck?[topic,draftTopic]:[{...topic,turns:queuedTurns}]});
   if(p==='/state')return response(route,{telegram:{state:'up'},outbox:{pending:0},bot:{up:true},web_sessions:1});
   if(p==='/outbox')return response(route,{items:[]});
   if(p==='/commands')return response(route,{commands:[]});
@@ -97,7 +98,8 @@ await page.route('**/api/**',async route=>{
         const {status,code}=completeError;completeError=null;
         return response(route,{error:code},status);
       }
-      state.state='complete';return response(route,{id,offset:state.offset,state:'complete'});
+      state.state='complete';
+      return response(route,{id,offset:state.offset,state:'complete',name:state.name,size:state.size,mime:state.mime||'text/plain'});
     }
   }
   if(p.endsWith('/messages') && method==='POST'){
@@ -113,6 +115,79 @@ async function reset(){await page.goto(origin);await page.waitForSelector('#app:
 async function addFile(name='sample.png'){await page.locator('#filePick').setInputFiles(path.join(cfg.directory,name));await page.waitForFunction(()=>document.querySelectorAll('.attach-draft').length>0);}
 async function popup(){await page.locator('[data-options]').first().click();await page.waitForSelector('#imageOptions:not([hidden])');}
 async function selectMode(mode){await page.locator(`[data-mode="${mode}"]`).click();await page.waitForFunction(()=>!document.querySelector('[data-apply]').disabled);assert.equal(await page.evaluate(()=>document.activeElement.dataset.mode),mode);}
+async function checkQueuedAttachments() {
+  const report = {name:'report.md',size:12698,mime:'text/markdown'};
+  const screenshot = {name:'screenshot-2026-12-12-very-long-file-name-for-wrapping-test.png',size:1258291,mime:'image/png'};
+  const snapshotTurn = {turn_id:'queued-snapshot',phase:'queued',text:'',attachments:[report]};
+  const eventTurn = {turn_id:'queued-event',phase:'queued',text:'Read this',attachments:[
+    screenshot, {name:'data.csv',size:3072,mime:'text/csv'}, {name:'notes.pdf',size:225280,mime:'application/pdf'},
+    {name:'negative.txt',size:-1,mime:'text/plain'}, {name:123,size:1,mime:'text/plain'},
+  ]};
+  const readBubble = async row => {
+    await row.locator('.queue-status').waitFor();
+    return row.locator('.bubble').evaluate(bubble => ({
+      files: [...bubble.querySelectorAll('.message-attachment')].map(card => [
+        card.querySelector('.attachment-filename').textContent,
+        card.querySelector('.attachment-meta').textContent,
+      ]),
+      caption: bubble.querySelector('p')?.textContent || '',
+      controls: bubble.querySelectorAll('a, button, img').length,
+    }));
+  };
+
+  await page.setViewportSize({width:375,height:812});
+  queuedTurns = [snapshotTurn];
+  await reset();
+  const snapshot = await readBubble(page.locator('[data-queue-turn="queued-snapshot"]'));
+  queuedTurns = [snapshotTurn, eventTurn];
+  await page.evaluate(async turnId => {
+    const {handleEvent} = await import('/static/js/chat.js');
+    await handleEvent({type:'turn',tid:document.querySelector('#tlist [data-tid]').dataset.tid,turn_id:turnId,phase:'queued'});
+  }, eventTurn.turn_id);
+  const fromEvent = await readBubble(page.locator('[data-queue-turn="queued-event"]'));
+  const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+
+  queuedTurns = [];
+  await reset();
+  await addFile('notes.txt');
+  await page.locator('#sendBtn').click();
+  const sent = await readBubble(page.locator('[data-queue-turn]'));
+  assert.equal(messages.at(-1).text,'');
+
+  await reset();
+  await page.evaluate(() => {
+    const data = new DataTransfer();
+    data.items.add(new File(['This is a plain file\n'], 'notes'));
+    document.querySelector('#msgIn').dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+  });
+  await page.locator('.attach-draft').waitFor();
+  await page.locator('#sendBtn').click();
+  const sentWithoutType = await readBubble(page.locator('[data-queue-turn]'));
+  assert.equal(sessions.get(messages.at(-1).attachment_ids[0]).mime,'');
+  assert.deepEqual(errors,[]);
+  assert.deepEqual({snapshot,sent,sentWithoutType,fromEvent,scrollWidth}, {
+    snapshot:{files:[['report.md','12.4 KiB · text/markdown']],caption:'',controls:0},
+    sent:{files:[['notes.txt','15 B · text/plain']],caption:'',controls:0},
+    sentWithoutType:{files:[['notes','21 B · text/plain']],caption:'',controls:0},
+    fromEvent:{files:[
+      [screenshot.name,'1.2 MiB · image/png'], ['data.csv','3.0 KiB · text/csv'],
+      ['notes.pdf','220.0 KiB · application/pdf'],
+    ],caption:'Read this',controls:0},
+    scrollWidth:375,
+  }, 'Queued attachments from the topics snapshot, local send, and queued event');
+
+  queuedTurns = [snapshotTurn, eventTurn];
+  await reset();
+  for (const [width,height] of [[375,812],[768,960],[1280,900]]) {
+    await page.setViewportSize({width,height});
+    await page.locator('[data-queue-turn="queued-event"] .message-attachment').last().scrollIntoViewIfNeeded();
+    await page.screenshot({path:path.join(cfg.shots,`queued-attachments-${width}.png`),animations:'disabled'});
+  }
+  queuedTurns = [];
+  await page.setViewportSize({width:1280,height:720});
+  results.checks.push('queued snapshots, queued events, and file-only local sends show metadata without controls or mobile overflow');
+}
+
 async function checkComposerResize() {
   composerCheck = true;
   await reset();
@@ -418,6 +493,7 @@ async function checkImageSizeFallback() {
 }
 
 try{
+  await checkQueuedAttachments();
   emptyHistoryEnabled=true;
   await page.goto(origin+'/?empty-page=1');
   await page.waitForSelector('#app:not(.hidden)');

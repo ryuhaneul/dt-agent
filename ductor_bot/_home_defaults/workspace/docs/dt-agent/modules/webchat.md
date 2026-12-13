@@ -311,6 +311,7 @@ through the end of the text.
   existing `activity` indicator. Each list item contains `type`, `name`, `seq`,
   `offset` and optional `detail`. The offset counts Unicode code points in the
   streamed answer when the call occurred.
+- The turn snapshot also includes `attachments` with each file’s `name`, `size` in bytes and `mime`.
 
 Each turn retains up to 200 activity items and 64 KiB of serialized activity.
 The bridge removes the oldest items above the count limit first. If the byte

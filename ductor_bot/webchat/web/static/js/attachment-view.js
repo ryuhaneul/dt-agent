@@ -17,6 +17,14 @@ function caption(text,list){
   return remaining.startsWith('\n\nUser message: ')?remaining.slice('\n\nUser message: '.length):text;
 }
 
+export function queuedAttachmentMarkup(files) {
+  return files
+    .filter(item => typeof item?.name === 'string' && typeof item.mime === 'string'
+      && Number.isSafeInteger(item.size) && item.size >= 0)
+    .map(item => `<article class="message-attachment"><div class="attachment-fileline"><div class="grow"><span class="attachment-filename">${esc(item.name)}</span><span class="attachment-meta">${esc(sizeLabel(item.size))} · ${esc(item.mime)}</span></div></div></article>`)
+    .join('');
+}
+
 export function initAttachmentView({changed}) {
   const dialog=document.querySelector('#attachmentViewer');
   if(!dialog||dialog.tagName!=='DIALOG')return null;

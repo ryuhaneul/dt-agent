@@ -61,6 +61,7 @@ class _QueuedTurn:
     identity: ChatLogTurn
     mirror_user: bool = True
     display_text: str | None = None
+    attachments: tuple[dict[str, Any], ...] = ()
     received: str = field(default_factory=timestamp)
     phase: str = "queued"
     started_at: str | None = None
@@ -325,6 +326,7 @@ class WebTurns:
                 "turn_id": turn_id,
                 "phase": state.phase,
                 "text": state.text if state.display_text is None else state.display_text,
+                "attachments": [dict(item) for item in state.attachments],
                 "user_entry_id": state.identity["user_entry_id"],
                 "received": state.received,
                 "started_at": state.started_at,
@@ -394,6 +396,10 @@ class WebTurns:
             display_text=attachments.caption if attachments is not None else None,
             mirror_user=mirror_user,
         )
+        if attachments is not None:
+            state.attachments = tuple(
+                {key: item[key] for key in ("name", "size", "mime")} for item in attachments.files
+            )
         async with self._admission_lock:
             if tid in self.blocked:
                 raise OSError("Topic no longer accepts turns")

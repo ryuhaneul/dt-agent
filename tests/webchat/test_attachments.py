@@ -380,6 +380,9 @@ async def test_queued_snapshot_uses_user_text(conversation, caption):
     else:
         assert prompt == text
     assert queued["text"] == text
+    assert queued["attachments"] == (
+        [{"name": "report.md", "size": len(b"# Example\n"), "mime": "text/plain"}] if ids else []
+    )
 
 
 @pytest.mark.parametrize("restart", [False, True])

@@ -1,7 +1,7 @@
 import { api } from './api.js';
 import { initCommands } from './commands.js';
 import { initAttachments } from './attachments.js';
-import { initAttachmentView } from './attachment-view.js';
+import { initAttachmentView, queuedAttachmentMarkup } from './attachment-view.js';
 import { initSecret } from './secret.js';
 import { initCron } from './cron.js';
 import { initAutocompact } from './autocompact.js';
@@ -183,7 +183,7 @@ function addCodeCopy(root) {
   }
 }
 function queuedMarkup(turn) {
-  return `<div class="msg me" data-queue-turn="${esc(turn.id)}"><div class="meta"><span class="tag">${esc(t('tag.web'))}</span>${messageTime(turn.received)}${turn.userText ? copyButton() : ''}</div><div class="bubble md">${md(turn.userText, { preserveLineBreaks: true })}</div>${queueStatus(turn.id)}</div>`;
+  return `<div class="msg me" data-queue-turn="${esc(turn.id)}"><div class="meta"><span class="tag">${esc(t('tag.web'))}</span>${messageTime(turn.received)}${turn.userText ? copyButton() : ''}</div><div class="bubble md">${md(turn.userText, { preserveLineBreaks: true })}${queuedAttachmentMarkup(turn.queuedFiles || [])}</div>${queueStatus(turn.id)}</div>`;
 }
 async function cancelQueued(turnId) {
   const turn = turns.get(turnId), generation = epoch;
@@ -1074,6 +1074,7 @@ async function resync({ preserveReading = false } = {}) {
           if (stable) turn.phase = state.phase;
           // Admission text/time are immutable, even when newer stream events won the phase race.
           if (state.text !== undefined) turn.userText = state.text;
+          if (Array.isArray(state.attachments)) turn.queuedFiles = state.attachments;
           turn.received = state.received ?? turn.received;
           turn.startedAt = state.started_at ?? turn.startedAt;
           restoreTurnActivities(turn, state, stable);
@@ -1185,6 +1186,7 @@ export async function handleEvent(event) {
         const snapshot = data.topics.find(item => item.tid === tid)?.turns?.find(item => item.turn_id === turn.id);
         if (snapshot) {
           turn.userText ??= snapshot.text;
+          if (Array.isArray(snapshot.attachments)) turn.queuedFiles ??= snapshot.attachments;
           turn.received ??= snapshot.received;
           if (turn.phase === 'queued') restoreTurnActivities(turn, snapshot);
         }
@@ -1293,6 +1295,9 @@ async function sendMessage() {
     if (result.turn_id) {
       const turn = turns.get(result.turn_id) || { id: result.turn_id, tid: topic.tid, phase: 'queued', text: '' };
       turn.userText = text; turn.received ??= new Date().toISOString(); turns.set(turn.id, turn);
+      if (uploaded) {
+        turn.queuedFiles ??= uploaded.batch.map(({ upload: { name, size, mime } }) => ({ name, size, mime }));
+      }
       sentTurn = turn;
     }
     if (result.secret && getTopic()?.tid === topic.tid) secretDialog.show(result, topic.tid);

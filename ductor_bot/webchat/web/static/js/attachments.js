@@ -374,7 +374,8 @@ export function initAttachments({ getTopic, changed, resume }) {
             offset=result.offset;item.received=offset;updateProgress(item);
           }
           item.state='verifying';updateProgress(item);
-          await api(`${prefix}/${upload.id}/complete`,{method:'POST',body:{sha256:upload.hash},signal});
+          const {name,size,mime}=await api(`${prefix}/${upload.id}/complete`,{method:'POST',body:{sha256:upload.hash},signal});
+          Object.assign(upload,{name,size,mime});
           item.state='complete';item.received=file.size;updateProgress(item);ids.push(upload.id);
         }
         if(epoch!==generation)throw failure('attach.failed');
