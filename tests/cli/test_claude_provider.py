@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from ductor_bot.cli import claude_provider
 from ductor_bot.cli.base import CLIConfig, add_cli_opt
 from ductor_bot.cli.claude_accounts import SlotSnapshot
 from ductor_bot.cli.claude_provider import (
@@ -245,6 +246,52 @@ class TestBuildCommandStreaming:
         assert "--resume" in cmd
         assert "sess-7" in cmd
         assert "stream-json" in cmd
+
+
+class TestAccountSwitchFlag:
+    def test_resume_with_support(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(claude_provider, "_account_switch_flag_supported", lambda _: True)
+        cmd = _make_cli(monkeypatch)._build_command(resume_session="sess-1")
+        assert cmd.index("--allow-account-switch") == cmd.index("--resume") - 1
+        assert cmd[cmd.index("--resume") + 1] == "sess-1"
+
+    def test_resume_without_support(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        cmd = _make_cli(monkeypatch)._build_command(resume_session="sess-1")
+        assert "--allow-account-switch" not in cmd
+        assert "--resume" in cmd
+
+    def test_continue_and_new_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(claude_provider, "_account_switch_flag_supported", lambda _: True)
+        cli = _make_cli(monkeypatch)
+        assert "--allow-account-switch" not in cli._build_command(continue_session=True)
+        assert "--allow-account-switch" not in cli._build_command()
+
+    def test_streaming_resume_with_support(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(claude_provider, "_account_switch_flag_supported", lambda _: True)
+        cmd = _make_cli(monkeypatch)._build_command_streaming(resume_session="sess-7")
+        assert cmd.index("--allow-account-switch") == cmd.index("--resume") - 1
+
+    def test_probe(self, monkeypatch: pytest.MonkeyPatch, _no_account_switch_probe: Any) -> None:
+        probe = _no_account_switch_probe
+        assert probe is not None
+        claude_provider._probe_account_switch_flag.cache_clear()
+        fake = MagicMock(return_value=MagicMock(stdout=b"--allow-account-switch", stderr=b""))
+        monkeypatch.setattr(claude_provider.subprocess, "run", fake)
+        try:
+            assert probe("fake-cli") is True
+
+            claude_provider._probe_account_switch_flag.cache_clear()
+            fake.return_value.stdout = b""
+            assert probe("fake-cli") is False
+
+            claude_provider._probe_account_switch_flag.cache_clear()
+            fake.reset_mock()
+            fake.side_effect = OSError
+            assert probe("fake-cli") is False
+            assert probe("fake-cli") is False
+            assert fake.call_count == 2
+        finally:
+            claude_provider._probe_account_switch_flag.cache_clear()
 
 
 # ---------------------------------------------------------------------------

@@ -6,12 +6,13 @@ import asyncio
 import contextlib
 import json
 import logging
+import subprocess
 import tempfile
 import time
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from datetime import datetime
-from functools import partial
+from functools import lru_cache, partial
 from pathlib import Path
 from shutil import which
 from typing import TYPE_CHECKING
@@ -88,6 +89,7 @@ logger = logging.getLogger(__name__)
 # so neither shows up in the process list (``ps``) or hits the argv size cap.
 _SYSTEM_PREFIX = "ductor_system_"
 _APPEND_PREFIX = "ductor_append_"
+_ACCOUNT_SWITCH_FLAG = "--allow-account-switch"
 
 # Allow for split deltas across the longest fixed auth phrase, about 86 characters.
 _DIAGNOSTIC_CHECK_CHARS = 120
@@ -134,6 +136,33 @@ class _StreamPassOutcome:
     rate_limit_events: list[object] = field(default_factory=list)
     stream_answer: _StreamAnswer = field(default_factory=_StreamAnswer)
     stale_killed: bool = False
+
+
+def _account_switch_flag_supported(cli: str) -> bool:
+    """Omit the flag when a help probe fails, allowing the next call to retry."""
+    try:
+        return _probe_account_switch_flag(cli)
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+@lru_cache(maxsize=8)
+def _probe_account_switch_flag(cli: str) -> bool:
+    """Cache completed --help probes only; never invoke a model."""
+    result = subprocess.run(
+        [cli, "--help"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=5,
+        check=True,
+    )
+    return _ACCOUNT_SWITCH_FLAG.encode() in result.stdout + result.stderr
+
+
+def _resume_args(cli: str, session_id: str) -> list[str]:
+    """Let a resumed session continue under the account now in use when the CLI allows it."""
+    flag = [_ACCOUNT_SWITCH_FLAG] if _account_switch_flag_supported(cli) else []
+    return [*flag, "--resume", session_id]
 
 
 class ClaudeCodeCLI(BaseCLI):
@@ -197,7 +226,7 @@ class ClaudeCodeCLI(BaseCLI):
             cmd += ["--disallowedTools", *cfg.disallowed_tools]
 
         if resume_session:
-            cmd += ["--resume", resume_session]
+            cmd += _resume_args(self._cli, resume_session)
         elif continue_session:
             cmd.append("--continue")
 
