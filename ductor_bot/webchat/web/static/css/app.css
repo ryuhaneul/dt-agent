@@ -649,6 +649,8 @@ dialog::backdrop{background:rgba(0,0,0,.45);backdrop-filter:blur(2px)}
 }
 .slot-windows{display:grid;grid-template-columns:max-content minmax(24px,1fr) 46px minmax(74px,max-content);align-items:center;gap:4px 8px;margin-top:8px;color:var(--muted);font-size:.74rem}
 .slot-window{display:contents}
+.slot-meter-wrap{position:relative;display:block}
+.slot-pace{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;border-radius:1px;background:var(--fg);pointer-events:none}
 .slot-window .slot-percent,.slot-reset{text-align:right}
 .slot-window .slot-percent{color:var(--fg);font-weight:600}
 .slot-reset{font-size:.68rem;overflow-wrap:anywhere}

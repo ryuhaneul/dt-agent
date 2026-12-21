@@ -8,6 +8,7 @@ const TOGGLE = 'aria-haspopup="dialog" aria-controls="claudeSlotPopover" aria-ex
 const REFRESH = `<button class="slot-refresh" type="button" data-slot-refresh>${REFRESH_ICON}</button>`;
 const WINDOWS = { five_hour: '5h', seven_day: '7d' };
 const DETAIL_WINDOWS = { ...WINDOWS, seven_day_overage_included: 'Fable' };
+const WINDOW_SECONDS = { five_hour: 5 * 3600, seven_day: 7 * 86400, seven_day_overage_included: 7 * 86400 };
 
 export function slotOrderControls(name, previous, next, disabled) {
   if (!previous && !next) return '';
@@ -86,16 +87,33 @@ function usageLevel(value) {
   return value >= 0.9 ? 'high' : value >= 0.75 ? 'mid' : 'low';
 }
 
-function meter(value, className, showPercent = true) {
+function meter(value, className, showPercent = true, pinWindow = null) {
   const level = usageLevel(value);
   const percent = showPercent
     ? new Intl.NumberFormat(document.documentElement.lang, { style: 'percent' }).format(value) : '';
-  return `<progress class="${className}" data-level="${level}" max="1" value="${Math.min(value, 1)}" aria-hidden="true"></progress>` +
+  const bar = `<progress class="${className}" data-level="${level}" max="1" value="${Math.min(value, 1)}" aria-hidden="true"></progress>`;
+  // The pin's left offset is set from JS (placePins): the page CSP (style-src 'self') blocks inline style attributes.
+  return (pinWindow == null ? bar
+    : `<span class="slot-meter-wrap">${bar}<span class="slot-pace" data-resets="${pinWindow.resets_at}" data-duration="${pinWindow.duration_seconds}" aria-hidden="true"></span></span>`) +
     (showPercent ? `<b class="slot-percent" data-level="${level}">${esc(percent)}</b>` : '');
 }
 
 function windowHasReset(window, now) {
   return window.resets_at != null && window.resets_at <= now;
+}
+
+function pacePosition(window, now) {
+  const length = window.duration_seconds;
+  if (window.resets_at == null || !(length > 0) || windowHasReset(window, now)) return null;
+  return Math.min(1, Math.max(0, (now - (window.resets_at - length)) / length));
+}
+
+function placePins(root, now) {
+  root.querySelectorAll('.slot-pace').forEach(pin => {
+    const position = pacePosition({ resets_at: Number(pin.dataset.resets), duration_seconds: Number(pin.dataset.duration) }, now);
+    pin.hidden = position == null;
+    if (position != null) pin.style.left = `${position * 100}%`;
+  });
 }
 
 function windowDuration(minutes) {
@@ -111,12 +129,13 @@ function usageWindows(slot, names = WINDOWS) {
       .sort((a, b) => (a.window_minutes ?? Infinity) - (b.window_minutes ?? Infinity))
       .map(window => {
         const short = windowDuration(window.window_minutes);
-        return { short, label: short, utilization: window.used_percent / 100, resets_at: window.resets_at };
+        return { short, label: short, utilization: window.used_percent / 100, resets_at: window.resets_at,
+          duration_seconds: window.window_minutes == null ? null : window.window_minutes * 60 };
       });
   }
   return Object.entries(names).flatMap(([name, short]) => {
     const window = slot.usage?.windows?.[name];
-    return window ? [{ ...window, short, label: t(`slots.${name}`) }] : [];
+    return window ? [{ ...window, short, label: t(`slots.${name}`), duration_seconds: WINDOW_SECONDS[name] }] : [];
   });
 }
 
@@ -165,7 +184,7 @@ function slotRow(slot, windows, status, next, now, order) {
       : window.resets_at === slot.cooldown_until && status?.kind === 'cooldown' ? status.label
       : t('slots.reset_at', { time: formatTime(window.resets_at, true) });
     return `<div class="slot-window">
-      <span>${esc(window.label)}</span>${meter(reset ? 0 : window.utilization, 'slot-meter')}
+      <span>${esc(window.label)}</span>${meter(reset ? 0 : window.utilization, 'slot-meter', true, pacePosition(window, now) == null ? null : window)}
       <span class="slot-reset">${esc(resetText)}</span>
     </div>`;
   }).join('');
@@ -322,7 +341,10 @@ export function initSlots(refresh) {
   function setOpen(open) {
     popover.hidden = !open;
     chips.querySelectorAll('button').forEach(button => button.setAttribute('aria-expanded', String(open)));
-    if (open) positionPopover();
+    if (open) {
+      positionPopover();
+      placePins(list, Date.now() / 1000);
+    }
   }
 
   function renderRefresh() {
@@ -372,6 +394,7 @@ export function initSlots(refresh) {
       const detailStatus = status && slotStatus(slot, DETAIL_WINDOWS);
       return slotRow(slot, usageWindows(slot, DETAIL_WINDOWS), detailStatus, next, now, order);
     }).join('');
+    placePins(list, now);
     list.scrollTop = scroll;
     const clock = formatTime(updatedAt.getTime() / 1000);
     const label = t('slots.refreshed_at', { time: clock });
