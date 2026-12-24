@@ -287,7 +287,10 @@ def create_bridge_app(  # noqa: C901
             return web.json_response(exc.payload, status=403)
         return web.json_response(result)
 
-    async def state(_request: web.Request) -> web.Response:
+    async def state(request: web.Request) -> web.Response:
+        if request.query.get("refresh") == "codex":
+            # A failed query returns an error value and leaves the stored observation in place.
+            await codex_usage.query_codex_usage()
         return web.json_response(
             {
                 "telegram": runtime.link.state(),

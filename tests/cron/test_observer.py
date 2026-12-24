@@ -638,6 +638,7 @@ class TestCronObserverExecution:
             time_machine.travel(datetime(2026, 1, 15, 14, 0, tzinfo=UTC)),
             patch("ductor_bot.cron.execution.which", return_value="/usr/bin/codex"),
             patch("asyncio.create_subprocess_exec", return_value=mock_proc) as exec_mock,
+            patch("ductor_bot.cli.codex_usage.schedule_codex_usage_refresh"),
         ):
             await observer._execute_job("daily", "Generate report", "daily")
 

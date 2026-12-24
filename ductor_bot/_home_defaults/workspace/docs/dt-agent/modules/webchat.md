@@ -189,20 +189,22 @@ the new order appears once a reload succeeds.
 The popover shows when the browser last fetched state and when each usage
 snapshot was captured. State refreshes on login, reconnect, when the page
 becomes visible again, when a web turn ends, and when a new Codex usage
-observation is stored. Use the refresh button to read the latest stored usage.
+observation is stored. Use the refresh button to query Codex usage and read the latest stored usage.
 
 State also carries the last successful Codex usage observation held by the bot.
-Codex chat turns request a refresh after completion in the background, and
-`/usage` also updates the observation on success. A failed query leaves the last
-successful value available. Turn-end refreshes share pending queries but always
-request fresh data once a query finishes. Reading state uses the stored value
-and does not start a query.
+Codex chat turns and one-shot runs request a refresh after completion in the
+background, and `/usage` also updates the observation on success. A failed query
+leaves the last successful value available. These background refreshes share
+pending queries but always request fresh data once a query finishes. Reading
+state uses the stored value and does not start a query, except for the refresh
+button: its `GET /state?refresh=codex` queries Codex before responding and reuses
+a result completed within the last ten seconds.
 
 ## Topics, turns and queue
 
 Web turns share the target Telegram `tg:` session key and `LockPool` lock.
-Stopping a turn targets only that chat/topic with `kill_by_chat_topic`. Abort and
-topic mutations use a 45-second bridge request timeout. Message POSTs use the same
+Stopping a turn targets only that chat/topic with `kill_by_chat_topic`. Abort, topic
+mutations and `GET /state?refresh=codex` use a 45-second bridge request timeout. Message POSTs use the same
 limit because they also accept `/stop`; normal sends return without waiting for
 the turn to finish.
 The answering indicator follows activity in the selected topic, including the general conversation.
@@ -615,7 +617,7 @@ The browser app relays bridge JSON statuses and error codes. Bridge routes use
 
 | Operation | Status and response |
 |---|---|
-| Read state (`GET /state`) | 200 with `telegram`, `outbox`, `claude` (`{next, slots}` or `null`), and `codex` (`{captured_at, windows}` or `null`). The browser relay adds `bot`, `web_sessions`, and `version`. |
+| Read state (`GET /state`, optional `refresh=codex` to query Codex usage first) | 200 with `telegram`, `outbox`, `claude` (`{next, slots}` or `null`), and `codex` (`{captured_at, windows}` or `null`). The browser relay adds `bot`, `web_sessions`, and `version`. |
 | Delete (`DELETE /cli-login/slots/{slot}`), log out (`POST /cli-login/slots/{slot}/logout`), or disconnect a key (`POST /cli-login/slots/{slot}/disconnect`) | Send JSON with `expected`, the slot's string identity from `claude_slot_identities` in `GET /cli-login/status`. 200 `{"ok":true}`; 409 `slot_stale` if the identity changed; 400 `bad_request` for a missing or invalid identity. |
 | Swap Claude slots (`POST /cli-login/slots/{slot}/swap/{other}`) | Send JSON with `view` (`login` or `usage`) and `expected` (the full ordered list of ranked Claude slots shown in that view). 200 `{"ok":true}`; 409 `slot_order_changed` if the order differs, including if a slot was deleted; 400 `invalid_swap` if the slots are not adjacent in the matching order; 400 `bad_request` for an invalid body. |
 | Delete topic while its session lock remains held beyond 30 seconds | 409 `topic_busy`; retry after the topic finishes stopping |

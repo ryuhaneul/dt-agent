@@ -968,14 +968,15 @@ function renderOutboxStatus() {
     return `<div class="qrow"><span class="tag">${esc(t(`outbox.tag_${key}`))}</span><span class="q">${esc(item.kind === 'bus' ? item.title || item.preview : item.preview)} · ${esc(t('chat.pending_mirror'))}</span><span class="t">${esc(formatTime(item.created))}</span></div>`;
   }).join('');
 }
-function refreshState() {
+function refreshState(queryCodex = false) {
   if (stateRequest) return stateRequest.promise;
   const generation = epoch;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15_000);
+  const timeout = setTimeout(() => controller.abort(), queryCodex ? 30_000 : 15_000);
   let failed = false;
   slots.setRefreshing(true);
-  const promise = api('/state', { signal: controller.signal }).then(state => {
+  const path = queryCodex ? '/state?refresh=codex' : '/state';
+  const promise = api(path, { signal: controller.signal }).then(state => {
     if (!active || epoch !== generation) return;
     telegram = state.telegram; pending = state.outbox.pending;
     releaseVersion = typeof state.version === 'string' ? state.version : '';

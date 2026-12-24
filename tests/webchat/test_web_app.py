@@ -9,7 +9,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import pytest
@@ -20,6 +20,7 @@ from ductor_bot.i18n.loader import _load_toml, load_web_strings
 from ductor_bot.infra.version import get_current_version
 from ductor_bot.webchat.web.app import CSP, STARFLOW_CSP, STATE, create_app
 from ductor_bot.webchat.web.sessions import ABSOLUTE_TTL, IDLE_TTL, SessionStore
+from ductor_bot.webchat.web.upstream import BridgeClient
 
 I18N_ROOT = Path(__file__).resolve().parents[2] / "ductor_bot/i18n"
 ORIGIN = "https://chat.example.com"
@@ -624,6 +625,23 @@ def test_session_activity_never_extends_absolute_lifetime():
             session = store.get(token)
         assert session is None
         assert store.count() == 0
+
+
+@pytest.mark.parametrize(("path", "total"), [("/state", None), ("/state?refresh=codex", 45)])
+async def test_only_codex_refresh_state_read_gets_longer_upstream_timeout(path, total):
+    client = MagicMock()
+    response = client.request.return_value.__aenter__.return_value
+    response.status = 200
+    response.json = AsyncMock(return_value={})
+    bridge = BridgeClient("http://bridge.invalid", "fixture-token", client)
+
+    assert await bridge.request("GET", path) == (200, {})
+
+    timeout = client.request.call_args.kwargs["timeout"]
+    if total is None:
+        assert timeout is client.timeout
+    else:
+        assert timeout.total == total
 
 
 async def test_bridge_http_timeout_is_five_seconds(site):

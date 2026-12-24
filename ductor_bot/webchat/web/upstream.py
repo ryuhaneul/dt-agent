@@ -49,6 +49,8 @@ class BridgeClient:
             method == "POST"
             and re.fullmatch(r"/cli-login/slots/[^/]+/(?:logout|disconnect)", resource) is not None
         )
+        # A Codex query may take its 15-second deadline plus process cleanup.
+        codex_refresh = method == "GET" and path == "/state?refresh=codex"
         cron = re.fullmatch(r"/topics/[^/]+/cron(?:/[^/]+(?:/toggle)?)?", resource)
         upload = re.fullmatch(r"/topics/[^/]+/uploads(?:/[^/]+(?:/complete)?)?", resource)
         timeout = (
@@ -56,7 +58,12 @@ class BridgeClient:
             if upload
             else (
                 aiohttp.ClientTimeout(total=45)
-                if topic_mutation or abort or history_read or slot_auth_change or cron
+                if topic_mutation
+                or abort
+                or history_read
+                or slot_auth_change
+                or cron
+                or codex_refresh
                 else self._client.timeout
             )
         )

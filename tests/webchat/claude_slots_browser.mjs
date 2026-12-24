@@ -769,9 +769,13 @@ async function check(browser, width, height, theme) {
       hold = new Promise(resolve => { release = resolve; });
       fail = true;
       await page.clock.setFixedTime(new Date((now + 120) * 1000));
-      const request = page.waitForRequest('**/api/state');
+      const stateSearch = request => {
+        const url = new URL(request.url());
+        return url.pathname === '/api/state' ? url.search : null;
+      };
+      const request = page.waitForRequest(sent => stateSearch(sent) !== null);
       await refresh.evaluate(button => { button.click(); button.click(); });
-      await request;
+      assert.equal(stateSearch(await request), '?refresh=codex');
       assert.equal(await refresh.isDisabled(), true);
       assert.equal(await refresh.getAttribute('aria-busy'), 'true');
       await page.evaluate(async () => {
@@ -796,7 +800,9 @@ async function check(browser, width, height, theme) {
       // Time out a shared visibility refresh, then recover on the next one.
       hold = new Promise(resolve => { release = resolve; });
       const hung = new Promise(resolve => { onHeld = resolve; });
+      const visible = page.waitForRequest(sent => stateSearch(sent) !== null);
       await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      assert.equal(stateSearch(await visible), '');
       await hung;
       const heldRequests = requests;
       await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));

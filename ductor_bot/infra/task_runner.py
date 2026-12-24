@@ -191,6 +191,10 @@ async def run_oneshot_task(
 
     if exec_config.provider == "claude":
         await _save_claude_usage(execution.stdout, exec_config.working_dir, captured_at=captured_at)
+    elif exec_config.provider == "codex":
+        from ductor_bot.cli.codex_usage import schedule_codex_usage_refresh
+
+        schedule_codex_usage_refresh()
 
     return TaskResult(
         status=execution.status,

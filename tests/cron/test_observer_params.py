@@ -287,6 +287,7 @@ class TestExecuteJobWithOverrides:
             patch("ductor_bot.cron.execution.build_cmd") as mock_build,
             patch("ductor_bot.infra.base_task_observer.resolve_cli_config") as mock_resolve,
             patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_subprocess,
+            patch("ductor_bot.cli.codex_usage.schedule_codex_usage_refresh"),
         ):
             # Setup resolve to return Codex config with reasoning effort
             mock_resolve.return_value = TaskExecutionConfig(
@@ -347,6 +348,7 @@ class TestExecuteJobWithOverrides:
             patch("ductor_bot.cron.execution.build_cmd") as mock_build,
             patch("ductor_bot.infra.base_task_observer.resolve_cli_config") as mock_resolve,
             patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_subprocess,
+            patch("ductor_bot.cli.codex_usage.schedule_codex_usage_refresh"),
         ):
             # Setup resolve to return full config
             mock_resolve.return_value = TaskExecutionConfig(

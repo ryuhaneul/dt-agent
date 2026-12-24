@@ -456,7 +456,7 @@ export function initSlots(refresh) {
   root.addEventListener('click', event => {
     const button = event.target.closest('button');
     if (button?.hasAttribute('data-slot-order')) void reorderSlot(button);
-    if (button?.hasAttribute('data-slot-refresh')) void refresh();
+    if (button?.hasAttribute('data-slot-refresh')) void refresh(true);
     if (!button?.hasAttribute('aria-controls')) return;
     trigger = button;
     setOpen(popover.hidden);

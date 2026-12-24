@@ -197,6 +197,43 @@ async def test_state_codex_cache_does_not_start_query(bridge, monkeypatch, caplo
         assert "private detail" not in caplog.text
 
 
+@pytest.mark.parametrize("fails", [False, True])
+async def test_state_codex_refresh_queries_before_responding(bridge, monkeypatch, fails):
+    from ductor_bot.cli import codex_usage
+
+    client, _, _, paths = bridge
+    write_state_accounts(paths, [])
+    stored, fresh = (
+        codex_usage.CodexUsage(
+            windows=(
+                codex_usage.CodexWindow(
+                    usedPercent=percent, windowDurationMins=None, resetsAt=None
+                ),
+            ),
+            captured_at=1793000000 + percent,
+        )
+        for percent in (10, 77)
+    )
+    query = AsyncMock(return_value=codex_usage.CodexUsage(error="timeout") if fails else fresh)
+    monkeypatch.setattr(codex_usage, "_query", query)
+    monkeypatch.setattr(codex_usage, "_in_flight", None)
+    monkeypatch.setattr(codex_usage, "_completed_at", None)
+    monkeypatch.setattr(codex_usage, "_last_successful", stored)
+
+    async def captured_at(suffix):
+        response = await client.get(f"{_PREFIX}/state{suffix}", headers=headers())
+        assert response.status == 200
+        return (await response.json())["codex"]["captured_at"]
+
+    assert await captured_at("") == stored.captured_at
+    query.assert_not_awaited()
+    expected = (stored if fails else fresh).captured_at
+    assert await captured_at("?refresh=codex") == expected
+    # A result completed within the last ten seconds is reused.
+    assert await captured_at("?refresh=codex") == expected
+    query.assert_awaited_once()
+
+
 def write_state_accounts(paths, accounts):
     paths.config_path.parent.mkdir(exist_ok=True)
     paths.config_path.write_text(json.dumps({"claude_accounts": accounts}))

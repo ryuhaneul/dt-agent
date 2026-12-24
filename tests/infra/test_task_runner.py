@@ -4,17 +4,15 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from ductor_bot.cli.param_resolver import TaskExecutionConfig
 from ductor_bot.cli.slot_rotation import RotationResult
 from ductor_bot.cron.execution import OneShotCommand, OneShotExecutionResult
 from ductor_bot.infra.env_secrets import clear_cache
 from ductor_bot.infra.task_runner import TaskRunOptions, run_oneshot_task
-
-if TYPE_CHECKING:
-    import pytest
 
 
 def _exec_config() -> TaskExecutionConfig:
@@ -189,3 +187,40 @@ async def test_rotated_oneshot_normalizes_route_after_all_env_sources(
     assert captured["DUCTOR_CHAT_ID"] is None
     assert captured["DUCTOR_TOPIC_ID"] is None
     assert captured["DUCTOR_ORIGIN_CHAT_ID"] is None
+
+
+@pytest.mark.parametrize(
+    ("provider", "status", "refreshes"),
+    [
+        ("codex", "success", 1),
+        ("codex", "error:exit_1", 1),
+        ("codex", "error:timeout", 1),
+        ("codex", "error:cli_not_found_codex", 0),
+        ("claude", "success", 0),
+        ("gemini", "success", 0),
+    ],
+)
+async def test_oneshot_refreshes_codex_usage_only_after_codex_runs(
+    tmp_path: Path, provider: str, status: str, refreshes: int
+) -> None:
+    missing = status.startswith("error:cli_not_found")
+    execution = replace(_exec_result(), status=status, timed_out=status == "error:timeout")
+    with (
+        patch(
+            "ductor_bot.cron.execution.build_cmd",
+            return_value=None if missing else OneShotCommand(cmd=["cli"]),
+        ),
+        patch(
+            "ductor_bot.cron.execution.execute_one_shot",
+            new=AsyncMock(return_value=execution),
+        ),
+        patch("ductor_bot.cli.codex_usage.schedule_codex_usage_refresh") as refresh,
+    ):
+        result = await run_oneshot_task(
+            replace(_exec_config(), provider=provider),
+            "work",
+            TaskRunOptions(cwd=tmp_path, timeout_seconds=1, timeout_label="cron"),
+        )
+
+    assert result.status == status
+    assert refresh.call_count == refreshes

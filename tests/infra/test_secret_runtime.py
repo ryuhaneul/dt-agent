@@ -164,6 +164,7 @@ async def test_token_forwarded_to_oneshot_routes(
     with (
         patch("ductor_bot.cron.execution.build_cmd", return_value=command),
         patch("ductor_bot.cron.execution.execute_one_shot", new=AsyncMock(return_value=result)),
+        patch("ductor_bot.cli.codex_usage.schedule_codex_usage_refresh"),
     ):
         await run_oneshot_task(
             config,
