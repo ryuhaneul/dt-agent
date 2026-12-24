@@ -872,6 +872,7 @@ export function renderThread({
   const pinned = !move && (bottom || followLatest) && !state.range.newer;
   if (seq !== null) {
     thread.querySelector(`[data-entry-seq="${Number(seq)}"]`)?.scrollIntoView({ block: 'center' });
+    document.dispatchEvent(new CustomEvent('entry-shown', { detail: { seq } }));
   } else if (move === 'top') thread.scrollTop = 0;
   else if (pinned) thread.scrollTop = thread.scrollHeight;
   else restoreViewport(thread, viewport, previousTop, changes);

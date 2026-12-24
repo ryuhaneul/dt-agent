@@ -23,7 +23,10 @@ from ductor_bot.orchestrator.flows import normal
 from ductor_bot.orchestrator.selectors.model_selector import (
     handle_model_callback,
     is_model_selector_callback,
+    model_options,
     model_selector_start,
+    set_default_model,
+    set_session_model,
     switch_model,
 )
 from ductor_bot.session.key import SessionKey
@@ -1569,3 +1572,49 @@ async def test_selector_sync_shared_model_and_effort_steps_keep_real_responses(o
         direct_effort = (await selector_callback_response(bot, key, "ms:e:high")).response
         assert direct_effort.buttons is None
         assert direct_effort.text
+
+
+# -- screen-independent functions ------------------------------------------
+
+
+async def test_model_options_lists_only_authenticated_providers(orch: Orchestrator) -> None:
+    auth = {"claude": _NOT_FOUND_CLAUDE, "codex": _AUTHED_CODEX, "gemini": _AUTHED_GEMINI}
+    with _patch_auth(auth), _with_codex_cache(orch):
+        options = await model_options(orch)
+    assert [option["provider"] for option in options] == ["codex", "gemini"]
+    assert [model["id"] for model in options[0]["models"]] == [m.id for m in _CODEX_MODELS]
+
+
+@pytest.mark.parametrize(
+    ("model", "effort", "kills", "repl_kills"),
+    [("opus", "medium", 0, 0), ("opus", "high", 0, 1), ("sonnet", "medium", 1, 0)],
+)
+async def test_set_session_model_cleans_up_like_the_commands(
+    orch: Orchestrator, model: str, effort: str, kills: int, repl_kills: int
+) -> None:
+    key = SessionKey.telegram(1)
+    orch._process_registry.kill_by_chat_topic = AsyncMock(return_value=0)
+    await orch._sessions.resolve_session(key, model="opus", reasoning_effort="medium")
+
+    await set_session_model(orch, key, model, effort)
+
+    session = await orch._sessions.get_active(key)
+    assert session is not None
+    assert (session.model, session.reasoning_effort) == (model, effort)
+    assert orch._process_registry.kill_by_chat_topic.await_count == kills
+    assert orch._cli_service.kill_interactive_repl.call_count == repl_kills
+    assert orch._config.model == "opus"
+
+
+async def test_set_default_model_keeps_memory_when_save_fails(orch: Orchestrator) -> None:
+    before = (orch._config.model, orch._config.provider, orch._config.reasoning_effort)
+    with (
+        patch(
+            "ductor_bot.orchestrator.selectors.model_selector.update_config_file_async",
+            AsyncMock(side_effect=OSError("disk")),
+        ),
+        pytest.raises(OSError, match="disk"),
+    ):
+        await set_default_model(orch, "sonnet", "high")
+    assert (orch._config.model, orch._config.provider, orch._config.reasoning_effort) == before
+    orch._cli_service.update_default_model.assert_not_called()

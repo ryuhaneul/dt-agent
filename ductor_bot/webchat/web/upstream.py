@@ -51,6 +51,8 @@ class BridgeClient:
         )
         # A Codex query may take its 15-second deadline plus process cleanup.
         codex_refresh = method == "GET" and path == "/state?refresh=codex"
+        # Listing the models waits for the provider CLIs' own auth checks.
+        model = re.fullmatch(r"(?:/topics/[^/]+)?/model", resource)
         cron = re.fullmatch(r"/topics/[^/]+/cron(?:/[^/]+(?:/toggle)?)?", resource)
         upload = re.fullmatch(r"/topics/[^/]+/uploads(?:/[^/]+(?:/complete)?)?", resource)
         timeout = (
@@ -62,6 +64,7 @@ class BridgeClient:
                 or abort
                 or history_read
                 or slot_auth_change
+                or model
                 or cron
                 or codex_refresh
                 else self._client.timeout

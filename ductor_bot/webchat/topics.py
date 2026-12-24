@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from aiogram.exceptions import TelegramBadRequest
 
 from ductor_bot.chat_log.ids import from_tid, timestamp, to_tid
+from ductor_bot.config import ModelRegistry
 from ductor_bot.i18n.loader import load_web_strings
 from ductor_bot.infra.atomic_io import complete_write
 from ductor_bot.infra.json_store import atomic_json_save
@@ -21,7 +22,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from ductor_bot.chat_log.runtime import ChatLogRuntime
+    from ductor_bot.config import AgentConfig
     from ductor_bot.messenger.telegram.app import TelegramBot
+    from ductor_bot.session import SessionData
     from ductor_bot.webchat.turns import WebTurns
 
 
@@ -44,6 +47,21 @@ def _date(value: str | None) -> datetime | None:
     except ValueError:
         return None
     return date.replace(tzinfo=UTC) if date.tzinfo is None else date
+
+
+def model_state(config: AgentConfig, session: SessionData | None) -> dict[str, str | None]:
+    """The stored session model, provider and effort, else the configured defaults.
+
+    ``effort`` is ``None`` for providers without reasoning effort.
+    """
+    model = session.model if session else config.model
+    provider = session.provider if session else ModelRegistry.provider_for(model)
+    effort = (session.reasoning_effort if session else "") or config.reasoning_effort
+    return {
+        "model": model,
+        "provider": provider,
+        "effort": effort if provider in ("codex", "claude", "grok") else None,
+    }
 
 
 class WebTopics:
@@ -185,6 +203,7 @@ class WebTopics:
             busy_kind = None
             if key is not None and busy:
                 busy_kind = "answering" if web_busy else self.bot._orch.topic_busy_kind(key)
+            state = None if unknown else model_state(self.bot._orch.config, session)
             topics.append(
                 {
                     "tid": tid,
@@ -205,6 +224,8 @@ class WebTopics:
                     "renamable": bool(key and key.topic_id is not None),
                     "deletable": bool(key and key.topic_id is not None),
                     "read_only": unknown,
+                    "model": state["model"] if state else None,
+                    "effort": state["effort"] if state else None,
                 }
             )
         topics.sort(

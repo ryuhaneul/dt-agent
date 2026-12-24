@@ -204,7 +204,7 @@ a result completed within the last ten seconds.
 
 Web turns share the target Telegram `tg:` session key and `LockPool` lock.
 Stopping a turn targets only that chat/topic with `kill_by_chat_topic`. Abort, topic
-mutations and `GET /state?refresh=codex` use a 45-second bridge request timeout. Message POSTs use the same
+mutations, model reads and saves, and `GET /state?refresh=codex` use a 45-second bridge request timeout. Message POSTs use the same
 limit because they also accept `/stop`; normal sends return without waiting for
 the turn to finish.
 The answering indicator follows activity in the selected topic, including the general conversation.
@@ -217,6 +217,16 @@ also removes the exact session, history and queued deliveries for that topic.
 The **Imported history** group covers topics with zero live entries and activity
 older than 30 days. Real imported topics remain usable and manageable.
 **Unknown topic** is a read-only history group.
+
+Each `GET /topics` item also carries `model` and `effort`: the saved session
+values, or the configured defaults when there are none. A session that has idled
+out still shows its saved values until the next message starts a new one.
+`effort` is `null` for providers without reasoning effort, and both are `null`
+for Unknown topic.
+
+`GET /search?q=` returns `{ "hits": [...] }` with at most the 50 newest matches
+across all topics. An optional `tid` (a topic identifier or `unknown`) searches
+that topic only; a malformed `tid` returns 400 `bad_request`.
 
 The topic sidebar uses the unread counts returned by `GET /topics`. With a
 saved read cursor, the count includes each sequence after that cursor once.
@@ -332,6 +342,42 @@ the browser lacks the previously streamed answer text, restored rows appear
 before newly received text. If the completed reply has retained activity, the
 browser uses the saved offsets with the full reply to restore the completion
 summary. A completed summary restored from history omits the elapsed time.
+
+## Model and reasoning effort
+
+`GET /topics/{tid}/model` reports one conversation and `GET /model` the configured
+default for new conversations. Both return
+`{ "model", "provider", "effort", "options" }`. `options` lists the signed-in
+providers in `/model` button order as
+`[{ "provider", "models": [{ "id", "label", "efforts" }] }]`; models without
+reasoning effort have empty `efforts`.
+
+`PUT` on the same paths takes exactly `{ "model": "...", "effort": "..." }` and
+returns the new state. The model must appear in `options` and the effort in that
+model's `efforts`; send `null` when `efforts` is empty. Otherwise the response is
+400 `bad_request`. A topic `PUT` changes only that conversation, including the
+general one, and applies from its next message. It returns 409
+`web_turn_running` while that conversation is answering. `PUT /model` changes only
+the configured default and leaves existing sessions as they are; a session saved
+without an effort takes the default effort on its next message. A failed save
+returns 503 `generic` with the current state.
+
+A successful `PUT`, a web `/model` or `/effort` command and their buttons publish
+a `topics` event.
+
+## Search and model buttons
+
+The topic-list header has a button that shows the search box for all topics and
+one that opens the default model dialog. Topics with a matching name come first,
+then message matches grouped by topic. Escape or the button closes the search.
+
+The chat header has a button that searches the open topic. It lists the matches
+and moves between them with the arrow buttons or Enter and Shift+Enter,
+highlighting each one in the thread. Beside it, the model button shows the
+topic's model and effort (the model only on narrow screens) and opens the topic
+model dialog. It is disabled for read-only and Unknown topics. A save is refused
+while that conversation is answering: the dialog stays open with the choice so it
+can be saved after the reply.
 
 ## Web commands
 
@@ -624,6 +670,8 @@ The browser app relays bridge JSON statuses and error codes. Bridge routes use
 | Send to or abort Unknown topic | 409 `read_only`; select a real topic |
 | List topics (`GET /topics`) | 200 with `topics`, including each topic’s `seen` cursor, `unread` count, and `busy_kind` (`task` for background tasks only, `answering` for other busy topics, or `null` when idle). If the stored read state cannot be read, `seen` and `unread` are `null`. A history lock timeout returns 503 `history_busy`. |
 | List commands (`GET /commands`, optional allowed `lang`) | 200 `{ "commands": [...] }`; invalid language: 400 `bad_request` |
+| Read or change a model (`GET`/`PUT /topics/{tid}/model`, `GET`/`PUT /model`) | 200 with `model`, `provider`, `effort` and `options`; see [Model and reasoning effort](#model-and-reasoning-effort). Invalid body: 400 `bad_request`; Unknown topic: 409 `read_only`; missing topic: 404 `unknown_topic`; answering conversation: 409 `web_turn_running`; failed save: 503 `generic`. |
+| Search (`GET /search?q=`, optional `tid`) | 200 `{ "hits": [...] }`; empty or over-long `q` or malformed `tid`: 400 `bad_request` |
 | Execute a supported command | 200 `{ "text": "...", "buttons": [...] }` (`buttons` may be null) |
 | Send a normal message | 202 `{ "turn_id": "..." }` |
 | Send `/stop` (trimmed, case-insensitive) | 202 `{ "killed": 0 }` (integer process count) |

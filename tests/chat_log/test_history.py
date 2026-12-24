@@ -59,6 +59,17 @@ async def test_concurrent_stores_share_file_lock(tmp_path: Path) -> None:
     assert [item.seq for item in await stores[0].read("1")] == list(range(1, 51))
 
 
+async def test_search_limited_to_one_topic(tmp_path: Path) -> None:
+    store = HistoryStore(tmp_path)
+    await store.append("1", entry("Search one", ts="2026-01-01T00:00:00Z"))
+    await store.append("1.2", entry("search two", ts="2026-01-02T00:00:00Z"))
+
+    assert [hit["tid"] for hit in await store.search("search")] == ["1.2", "1"]
+    assert [hit["tid"] for hit in await store.search("search", tid="1")] == ["1"]
+    assert await store.search("search", tid="9") == []
+    assert store.tids() == ["1", "1.2"]
+
+
 async def test_import_ref_search_and_undo(tmp_path: Path) -> None:
     store = HistoryStore(tmp_path)
     ref = {"provider": "codex", "session_id": "example", "line": 1}

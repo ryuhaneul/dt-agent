@@ -139,6 +139,26 @@ dialog::backdrop{background:rgba(0,0,0,.45);backdrop-filter:blur(2px)}
 .topics{border-right:1px solid var(--rule)}
 .search{padding:12px 16px 4px}
 .search .field{min-height:40px;padding:7px 12px;font-size:.9rem}
+.topics .pane-head{gap:6px}
+.topics .pane-head h2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.topics .pane-head .theme-btn{width:40px;min-width:40px;height:40px;min-height:40px}
+#gSearch[aria-pressed="true"],#tSearch[aria-pressed="true"]{border-color:var(--accent);color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,var(--surface))}
+.btn-sq{width:36px;min-width:36px;padding:0;flex:none}
+.find{display:flex;align-items:center;gap:8px;padding:8px 20px;border-bottom:1px solid var(--rule);background:var(--surface)}
+.find .field{flex:1;min-width:0;min-height:38px;padding:6px 12px;font-size:.92rem}
+.find .n{font-size:.8rem;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.hits{max-height:232px;overflow-y:auto;padding:4px 12px 8px;border-bottom:1px solid var(--rule);background:var(--surface)}
+.hit{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px;width:100%;padding:8px 10px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.hit:hover,.hit[aria-current="true"]{background:var(--hover)}
+.hit:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.hit .who{font-size:.78rem;color:var(--muted)}.hit .tm{font-size:.74rem;color:var(--muted);font-variant-numeric:tabular-nums}
+.hit .sn{grid-column:1/3;font-size:.88rem;line-height:1.5;overflow:hidden;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.hitgrp{padding:12px 10px 4px;font-size:.76rem;font-weight:700;color:var(--accent);overflow-wrap:anywhere}
+.search-note{padding:22px 10px;color:var(--muted);font-size:.88rem;text-align:center}
+.hit mark{background:color-mix(in srgb,var(--warn) 26%,transparent);color:inherit;border-radius:2px;padding:0 1px}
+::highlight(find){background-color:color-mix(in srgb,var(--warn) 26%,transparent)}
+::highlight(find-now){background-color:var(--accent);color:var(--on-accent)}
+.thread .msg.found .bubble,.thread .event.found{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 24%,transparent)}
 .tlist{flex:1;padding:4px 8px 12px}
 .grp{display:flex;align-items:center;gap:8px;margin:16px 8px 6px;padding-bottom:6px;border-bottom:1px solid var(--rule)}
 .grp h3{font-family:var(--mono);font-size:.72rem;font-weight:700;letter-spacing:.06em;color:var(--accent);flex:1}
@@ -443,10 +463,10 @@ dialog::backdrop{background:rgba(0,0,0,.45);backdrop-filter:blur(2px)}
 @media(max-width:760px){.secret-content{padding:18px}}
 
 /* Current-topic actions and web-only language preference. */
-.bar{flex-wrap:wrap}.chat-head{flex-wrap:wrap}.chat-head>.grow{flex:1;min-width:64px}.chat-head-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-left:auto}.chat-head-actions .btn{white-space:normal;line-height:1.3;max-width:100%}
+.bar{flex-wrap:wrap}.chat-head{flex-wrap:wrap}.chat-head>.grow{flex:1;min-width:64px}.chat-head-tools{display:flex;gap:8px}.chat-head-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-left:auto}.chat-head-actions .btn{white-space:normal;line-height:1.3;max-width:100%}
 .lpick{position:relative;flex:none}.lpick .menu{min-width:0;width:min(240px,calc(100vw - 24px));max-width:calc(100vw - 24px);max-height:calc(100dvh - 100px);overflow-y:auto}.lpick [role=menuitemradio]{justify-content:space-between;overflow-wrap:anywhere;min-width:0}.language-check{visibility:hidden;color:var(--accent)}.lpick [aria-checked=true] .language-check{visibility:visible}
 #renameDlg{overflow-y:auto}#renameTitle{min-width:0;overflow-wrap:anywhere}#renameClose{width:36px;min-height:36px;padding:0;flex:none}#renameDlg .dlg-foot .btn{white-space:normal;overflow-wrap:anywhere}#renameDlg .dlg-body{padding-top:18px}#renameDlg .form-field{margin-top:16px}#renameError{color:var(--danger);font-size:.88rem;margin-top:10px}
-@media(max-width:760px){.chat-head{gap:8px}.chat-head-actions{gap:6px}.chat-head-actions .btn{padding:0 10px}.bar-acts{flex-wrap:wrap}.chat-head>.grow h2{overflow-wrap:anywhere}}
+@media(max-width:760px){.hits{max-height:min(232px,22dvh)}#find:not([hidden])~.thread-wrap .day{position:static}.find{padding:8px 12px}.chat-head{gap:8px}.chat-head-tools{gap:6px}.chat-head-actions{gap:6px;width:100%;justify-content:flex-end}.chat-head-actions .btn{padding:0 10px}.bar-acts{flex-wrap:wrap}.chat-head>.grow h2{overflow-wrap:anywhere}}
 @media(max-width:340px){.composer .row{gap:6px}.composer .row>.btn{padding:0 10px}#renameDlg .dlg-foot .btn{flex-basis:100%}.chat-head-actions{width:100%;justify-content:flex-end}.chat-head-actions .btn{flex:1}}
 
 /* Shared menu positioning uses each live trigger rectangle, including wrapped rows. */
@@ -498,6 +518,17 @@ dialog::backdrop{background:rgba(0,0,0,.45);backdrop-filter:blur(2px)}
 
 #vaultDlg{font-size:16px}.vault-dialog .vault-back{font-size:16px;line-height:1.65}.vault-delete-question{margin-top:16px}@media(max-width:650px){#vaultDlg,.vault-dialog .field,.vault-dialog .vault-back{font-size:14px}}
 .vault-dialog .field{line-height:1.65}.vault-dialog .field:focus{outline:2px solid color-mix(in srgb,var(--accent) 35%,transparent);border-color:var(--accent);box-shadow:none}
+
+/* Model buttons and the model dialog. */
+#modelNowValue{font-family:inherit}
+.model-btn{max-width:200px;font-variant-numeric:tabular-nums}
+.model-btn span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.model-btn small{font-size:.78rem;font-weight:500;color:var(--muted)}
+.model-tabs{display:flex;gap:18px;margin-bottom:12px;overflow-x:auto;border-bottom:1px solid var(--rule)}
+.model-tabs button{padding:6px 0 8px;border:0;border-bottom:2px solid transparent;background:none;color:var(--muted);font:inherit;font-size:.86rem;white-space:nowrap;cursor:pointer}
+.model-tabs button[aria-selected="true"]{border-color:var(--accent);color:var(--fg);font-weight:700}
+.model-tabs button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+@media(max-width:760px){.model-btn{max-width:120px;padding:0 10px}.model-btn small{display:none}}
 
 /* Approved autocompact modal, variant A. */
 .ac-dialog{max-width:min(520px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:hidden}

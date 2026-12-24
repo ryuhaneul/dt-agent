@@ -724,17 +724,22 @@ class HistoryStore:
                     del self._selector_locks[key]
             return removed
 
-    async def search(self, q: str, limit: int = 50) -> list[dict[str, Any]]:
+    async def search(
+        self, q: str, limit: int = 50, *, tid: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Return the newest matches across all topics, or within *tid* when given."""
         hits = []
-        for tid in self.tids():
-            async with self._lock(tid):
-                entries = await asyncio.to_thread(self._read, self._path(tid))
+        for current in self.tids():
+            if tid is not None and current != tid:
+                continue
+            async with self._lock(current):
+                entries = await asyncio.to_thread(self._read, self._path(current))
             for entry in entries:
                 index = entry.text.casefold().find(q.casefold())
                 if index >= 0:
                     hits.append(
                         {
-                            "tid": tid,
+                            "tid": current,
                             "seq": entry.seq,
                             "ts": entry.ts,
                             "role": entry.role,

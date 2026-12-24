@@ -58,6 +58,7 @@ def wired(tmp_path, monkeypatch):
     orch = SimpleNamespace(
         paths=SimpleNamespace(ductor_home=tmp_path, workspace=tmp_path),
         _agent_name="main",
+        config=cfg,
         _sessions=SimpleNamespace(get_active=AsyncMock(return_value=session)),
         _named_sessions=NamedSessionRegistry(tmp_path / "named_sessions.json"),
         _process_registry=Mock(stop_count=Mock(return_value=0)),

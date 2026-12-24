@@ -4,7 +4,7 @@ import { go, renderRoute } from './router.js';
 import { notify } from './auth.js';
 import { esc } from './md.js';
 
-let topics = [], selected = null, hits = [], query = '', searchTimer, revision = 0;
+let topics = [], selected = null, hits = null, query = '', searchTimer, revision = 0;
 let active = false, request = 0, readEpoch = 0, markingAll = false, migrationEpoch = null;
 let renaming = null, renameBusy = false, renameEpoch = 0;
 const serverUnread = new Map(), pendingRead = new Map(), awaitingUnread = new Set();
@@ -33,6 +33,17 @@ export function formatTime(value, date = false) {
   if (!value || Number.isNaN(Date.parse(value))) return '—';
   return new Date(value).toLocaleString(document.documentElement.lang,
     date ? { dateStyle: 'medium', timeStyle: 'short' } : { hour: '2-digit', minute: '2-digit' });
+}
+// Splitting on a capturing group leaves the matched parts at odd indexes.
+export function queryPattern(query) {
+  return new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'giu');
+}
+export function hitMarkup(hit, query, attributes) {
+  const excerpt = hit.snippet.split(queryPattern(query))
+    .map((part, index) => index % 2 ? `<mark>${esc(part)}</mark>` : esc(part)).join('');
+  const when = !hit.ts || Number.isNaN(Date.parse(hit.ts)) ? '—' : new Date(hit.ts).toLocaleString(
+    document.documentElement.lang, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  return `<button class="hit" type="button" ${attributes}><span class="who">${esc(t(`search.role_${hit.role}`))}</span><span class="tm">${esc(when)}</span><span class="sn">${excerpt}</span></button>`;
 }
 function storedSeen(tid) { return seen.get(tid) ?? null; }
 function mergeSeen(tid, seq) {
@@ -202,21 +213,37 @@ export function renderTopics() {
       html += `<button class="cell" type="button" data-tid="${esc(topic.tid)}" aria-current="${topic.tid === selected}"><span class="ic">${esc(topic.name.slice(0, 1))}</span><span class="nm">${esc(topic.name)}</span><span class="tm">${esc(formatTime(topic.last_ts))}</span><span class="pv"><span>${esc(topic.preview)}</span>${count ? `<b class="unread" aria-label="${esc(t('topic.unread', { n: count }))}">${count}</b>` : ''}</span></button>`;
     }
   }
-  if (query && hits.length) {
-    html += `<div class="grp"><h3>${esc(t('topic.group_search'))}</h3><span class="count">${hits.length}</span></div>`;
+  if (query && hits) {
+    // A Map keeps the topics in the order their first hit appears.
+    const grouped = new Map();
     for (const hit of hits) {
-      const topic = topics.find(item => item.tid === hit.tid);
-      html += `<button class="cell" type="button" data-tid="${esc(hit.tid)}" data-seq="${hit.seq}"><span class="ic">#</span><span class="nm">${esc(topic?.name || t('topic.unknown_name'))}</span><span class="tm">${esc(formatTime(hit.ts))}</span><span class="pv"><span>${esc(hit.snippet)}</span></span></button>`;
+      if (!grouped.has(hit.tid)) grouped.set(hit.tid, []);
+      grouped.get(hit.tid).push(hit);
     }
+    for (const [tid, rows] of grouped) {
+      const name = topics.find(item => item.tid === tid)?.name || t('topic.unknown_name');
+      html += `<div class="hitgrp">${esc(name)} · ${rows.length}</div>${rows.map(hit =>
+        hitMarkup(hit, query, `data-tid="${esc(hit.tid)}" data-seq="${hit.seq}"`)).join('')}`;
+    }
+    if (!html) html = `<div class="search-note">${esc(t('search.no_results'))}</div>`;
+    else if (hits.length >= 50) html += `<div class="search-note">${esc(t('search.latest_only'))}</div>`;
   }
   // Restore a focused list item across incoming events without moving focus from the composer.
   const focus = document.activeElement;
-  const focusedTid = focus?.closest?.('#tlist .cell')?.dataset.tid;
+  const focusedTid = focus?.closest?.('#tlist .cell, #tlist .hit')?.dataset.tid;
   const focusedSeq = focus?.dataset.seq;
   const list = document.querySelector('#tlist');
   list.innerHTML = html;
-  if (focusedTid) [...list.querySelectorAll('.cell')].find(cell =>
+  if (focusedTid) [...list.querySelectorAll('.cell, .hit')].find(cell =>
     cell.dataset.tid === focusedTid && cell.dataset.seq === focusedSeq)?.focus();
+}
+function setGlobalSearch(open) {
+  const input = document.querySelector('#q');
+  document.querySelector('#globalSearch').hidden = !open;
+  document.querySelector('#gSearch').setAttribute('aria-pressed', String(open));
+  if (open) { input.focus(); return; }
+  ++request; clearTimeout(searchTimer); query = ''; hits = null; input.value = '';
+  renderTopics();
 }
 async function migrateSeen() {
   const epoch = readEpoch;
@@ -407,9 +434,9 @@ export function initTopics() {
       form.setAttribute('aria-busy', 'false');
       form.querySelectorAll('input, button').forEach(element => { element.disabled = false; });
       document.querySelector('#renameClose').disabled = false;
-      ++request; clearTimeout(searchTimer); topics = []; selected = null; hits = [];
+      topics = []; selected = null;
       pendingSnapshot = null; busyEvents.clear();
-      query = ''; serverUnread.clear(); seen.clear(); confirmed.clear(); migrated.clear(); document.querySelector('#q').value = ''; renderTopics();
+      serverUnread.clear(); seen.clear(); confirmed.clear(); migrated.clear(); setGlobalSearch(false);
     }
   });
   document.querySelector('#tlist').addEventListener('click', event => {
@@ -424,8 +451,14 @@ export function initTopics() {
       document.querySelector('#msgIn').focus();
     }
   });
+  const searchBox = document.querySelector('#globalSearch'), searchToggle = document.querySelector('#gSearch');
+  searchToggle.addEventListener('click', () => setGlobalSearch(searchBox.hidden));
+  document.querySelector('#topicsPane').addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.isComposing || searchBox.hidden) return;
+    setGlobalSearch(false); searchToggle.focus();
+  });
   document.querySelector('#q').addEventListener('input', event => {
-    query = event.target.value.trim(); hits = []; const generation = ++request;
+    query = event.target.value.trim(); hits = null; const generation = ++request;
     clearTimeout(searchTimer); renderTopics();
     if (!query) return;
     searchTimer = setTimeout(async () => {

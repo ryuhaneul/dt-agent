@@ -24,7 +24,7 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
 const dialogs = [
   'renameDlg', 'delDlg', 'diffDlg', 'cliLoginDlg', 'cliConfirmDlg', 'pwDialog',
-  'vaultDlg', 'cronDlg', 'autocompactDlg', 'secretDlg', 'attachmentLimits', 'attachmentViewer',
+  'vaultDlg', 'cronDlg', 'modelDlg', 'autocompactDlg', 'secretDlg', 'attachmentLimits', 'attachmentViewer',
 ];
 const returnRoutes = { delDlg: 'manage', diffDlg: 'edit' };
 

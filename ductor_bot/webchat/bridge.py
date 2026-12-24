@@ -55,6 +55,11 @@ from ductor_bot.orchestrator.selectors.autocompact_automation import (
     save_automation,
 )
 from ductor_bot.orchestrator.selectors.autocompact_selector import save_autocompact
+from ductor_bot.orchestrator.selectors.model_selector import (
+    model_options,
+    set_default_model,
+    set_session_model,
+)
 from ductor_bot.text.response_format import stop_text
 from ductor_bot.webchat.attachments import MessageAttachments
 from ductor_bot.webchat.auth import AuthError, BridgeAuth
@@ -73,7 +78,7 @@ from ductor_bot.webchat.files import WebFileError, WebFiles
 from ductor_bot.webchat.read_state import ReadState
 from ductor_bot.webchat.secret import WebSecrets
 from ductor_bot.webchat.settings import resolve_default_chat_id
-from ductor_bot.webchat.topics import TopicBusyError, TopicDeleteError, WebTopics
+from ductor_bot.webchat.topics import TopicBusyError, TopicDeleteError, WebTopics, model_state
 from ductor_bot.webchat.turns import WebTurns
 from ductor_bot.webchat.uploads import (
     ATTACH_SETTINGS,
@@ -378,6 +383,18 @@ async def _save_autocompact_values(
     return True
 
 
+def _valid_model_choice(options: list[dict[str, Any]], data: dict[str, Any]) -> bool:
+    """Accept exactly ``model`` and ``effort`` naming a pair offered in *options*."""
+    if data.keys() != {"model", "effort"}:
+        return False
+    for provider in options:
+        for model in provider["models"]:
+            if model["id"] == data["model"]:
+                efforts = model["efforts"]
+                return data["effort"] in efforts if efforts else data["effort"] is None
+    return False
+
+
 def _register_conversation_routes(  # noqa: C901, PLR0915
     app: web.Application, bot: TelegramBot, runtime: ChatLogRuntime
 ) -> None:
@@ -594,6 +611,53 @@ def _register_conversation_routes(  # noqa: C901, PLR0915
                 except (OSError, ValueError, LockTimeoutError):
                     return _error("generic", 503)
         return web.json_response(state)
+
+    async def model_reply(key: SessionKey | None, options: object, saved: bool) -> web.Response:
+        session = await bot._orch._sessions.get_active(key) if key else None
+        state = {**model_state(bot._orch.config, session), "options": options}
+        if not saved:
+            return web.json_response({"error": "generic", **state}, status=503)
+        return web.json_response(state)
+
+    async def save_model(save: Awaitable[None]) -> bool:
+        try:
+            await save
+        except (OSError, ValueError) as exc:
+            logger.warning("Model save failed: %s", type(exc).__name__)
+            return False
+        runtime.events.publish({"type": "topics"})
+        return True
+
+    async def model_settings(request: web.Request) -> web.Response:
+        tid = request.match_info.get("tid")
+        if tid == "unknown":
+            return _error("read_only", 409)
+        data = await _body(request) if request.method == "PUT" else {}
+        options = await model_options(bot._orch)
+        if request.method == "PUT" and not _valid_model_choice(options, data):
+            return _error("bad_request", 400)
+        saved = True
+        if tid is None:
+            if data:
+                saved = await save_model(
+                    set_default_model(bot._orch, data["model"], data["effort"])
+                )
+            return await model_reply(None, options, saved)
+        async with topics.gate(tid):
+            if tid in turns.blocked or await topics.lookup(tid) is None:
+                return _error("unknown_topic", 404)
+            key = from_tid(tid)
+            if data:
+                pool = bot._orch._lock_pool
+                assert pool is not None
+                lock = pool.get(key.lock_key)
+                if lock.locked() or turns.busy(tid):
+                    return _error("web_turn_running", 409)
+                async with lock:
+                    saved = await save_model(
+                        set_session_model(bot._orch, key, data["model"], data["effort"])
+                    )
+            return await model_reply(key, options, saved)
 
     async def messages(request: web.Request) -> web.Response:
         tid = request.match_info["tid"]
@@ -829,6 +893,8 @@ def _register_conversation_routes(  # noqa: C901, PLR0915
             tid, text, on_start=record_input, on_finish=record_result
         )
         if command is not None:
+            if parsed is not None and parsed[0] in {"model", "effort"}:
+                runtime.events.publish({"type": "topics"})
             if accept is not None:
                 await accept()
             return web.json_response(command)
@@ -1020,6 +1086,8 @@ def _register_conversation_routes(  # noqa: C901, PLR0915
                     ):
                         return _error("web_turn_running", 409)
                     step = await selector_callback_response(bot, key, data)
+                    if data.startswith("ms:"):
+                        runtime.events.publish({"type": "topics"})
                     if step.prompt is not None:
                         label = next(
                             button["text"]
@@ -1086,7 +1154,13 @@ def _register_conversation_routes(  # noqa: C901, PLR0915
         query = request.query.get("q", "")
         if not 1 <= len(query) <= 200:
             return _error("bad_request", 400)
-        return web.json_response({"hits": await runtime.history.search(query)})
+        tid = request.query.get("tid")
+        if tid is not None and tid != "unknown":
+            try:
+                from_tid(tid)
+            except ValueError:
+                return _error("bad_request", 400)
+        return web.json_response({"hits": await runtime.history.search(query, tid=tid)})
 
     async def events(request: web.Request) -> web.WebSocketResponse:  # noqa: C901
         ws = web.WebSocketResponse()
@@ -1164,6 +1238,9 @@ def _register_conversation_routes(  # noqa: C901, PLR0915
     app.router.add_put(
         f"{_PREFIX}/topics/{{tid}}/autocompact/automations/{{kind}}/{{id}}", automations
     )
+    for path in ("/model", "/topics/{tid}/model"):
+        app.router.add_get(_PREFIX + path, model_settings)
+        app.router.add_put(_PREFIX + path, model_settings)
     app.router.add_get(f"{_PREFIX}/topics/{{tid}}/messages", messages)
     app.router.add_post(f"{_PREFIX}/topics/{{tid}}/messages", send_or_abort)
     app.router.add_post(f"{_PREFIX}/topics/{{tid}}/abort", send_or_abort)

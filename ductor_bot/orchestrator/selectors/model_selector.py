@@ -686,6 +686,76 @@ async def _handle_reasoning_selected(
     return SelectorResponse(text=result)
 
 
+async def model_options(orch: Orchestrator) -> list[dict[str, object]]:
+    """List authenticated providers and their models in ``/model`` button order.
+
+    Providers without reasoning effort list their models with empty ``efforts``.
+    """
+    auth = await asyncio.to_thread(check_all_auth)
+    codex_cache = (
+        orch._observers.codex_cache_obs.get_cache() if orch._observers.codex_cache_obs else None
+    )
+    options: list[dict[str, object]] = []
+    for provider in ("claude", "codex", "gemini", "grok"):
+        result = auth.get(provider)
+        if result is None or result.status != AuthStatus.AUTHENTICATED:
+            continue
+        if provider == "claude":
+            models = [(m, m) for m in CLAUDE_MODELS_ORDERED]
+        elif provider == "grok":
+            models = [(m, m) for m in get_grok_models_ordered()]
+        elif provider == "gemini":
+            models = [(m, _button_label(m)) for m in _gemini_models_for_selector()]
+        else:
+            models = [(m.id, m.display_name) for m in codex_cache.models] if codex_cache else []
+        options.append(
+            {
+                "provider": provider,
+                "models": [
+                    {"id": i, "label": label, "efforts": list(_supported_efforts(orch, i))}
+                    for i, label in models
+                ],
+            }
+        )
+    return options
+
+
+async def set_session_model(
+    orch: Orchestrator, key: SessionKey, model_id: str, effort: str | None
+) -> None:
+    """Point one conversation at *model_id* and *effort*; configured defaults stay.
+
+    The caller validates the pair against :func:`model_options`. ``effort=None``
+    (providers without reasoning effort) leaves the stored effort untouched.
+    """
+    session = await orch._sessions.get_active(key)
+    old_model = session.model if session else orch._config.model
+    old_effort = (session.reasoning_effort if session else "") or orch._config.reasoning_effort
+    if old_model != model_id:
+        await orch._process_registry.kill_by_chat_topic(key.chat_id, key.topic_id)
+    await orch._sessions.resolve_session_target(
+        key,
+        provider=orch.models.provider_for(model_id),
+        model=model_id,
+        reasoning_effort=effort,
+    )
+    if effort is not None and effort != old_effort:
+        _kill_interactive_repl(orch, key)
+
+
+async def set_default_model(orch: Orchestrator, model_id: str, effort: str | None) -> None:
+    """Change the configured default model and effort without touching any session.
+
+    Raises ``OSError`` or ``ValueError`` when the config file cannot be saved; the
+    in-memory defaults then stay as they were.
+    """
+    async with orch._model_global_lock:
+        provider = orch.models.provider_for(model_id)
+        updates, effort = _default_model_updates(orch, model_id, provider, effort)
+        await update_config_file_async(orch.paths.config_path, **updates)
+        _apply_model_defaults(orch, model_id, provider, effort)
+
+
 def _kill_interactive_repl(orch: Orchestrator, key: SessionKey) -> None:
     """Drop a pooled interactive REPL so it respawns with the new effort.
 

@@ -5,6 +5,8 @@ import { initManage } from './manage.js';
 import { initFiles } from './files.js';
 import { initTopics } from './topics.js';
 import { initChat } from './chat.js';
+import { initSearch } from './search.js';
+import { initModel } from './model.js';
 import { loadI18n } from './i18n.js';
 import { initTheme } from './theme.js';
 import { initRouter, renderRoute } from './router.js';
@@ -17,6 +19,8 @@ async function start() {
     initRouter();
     initTopics();
     initChat();
+    initSearch();
+    initModel();
     initManage();
     initFiles();
     initCliLogin();

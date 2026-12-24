@@ -400,6 +400,10 @@ async def test_setup_new_paste_confirm_returns_to_password(site):
         ("POST", "/api/topics/-123.4/messages", {"text": "hello", "client_id": "c1"}, 202),
         ("POST", "/api/topics/-123.4/abort", None, 200),
         ("GET", "/api/search?q=a%26b%20%23c", None, 200),
+        ("GET", "/api/model", None, 200),
+        ("PUT", "/api/model", {"model": "opus", "effort": "high"}, 200),
+        ("GET", "/api/topics/-123.4/model", None, 200),
+        ("PUT", "/api/topics/-123.4/model", {"model": "opus", "effort": None}, 200),
         ("GET", "/api/outbox", None, 200),
         ("GET", "/api/files", None, 200),
         ("GET", "/api/files/MAINMEMORY.md", None, 200),
@@ -627,15 +631,25 @@ def test_session_activity_never_extends_absolute_lifetime():
         assert store.count() == 0
 
 
-@pytest.mark.parametrize(("path", "total"), [("/state", None), ("/state?refresh=codex", 45)])
-async def test_only_codex_refresh_state_read_gets_longer_upstream_timeout(path, total):
+@pytest.mark.parametrize(
+    ("method", "path", "total"),
+    [
+        ("GET", "/state", None),
+        ("GET", "/state?refresh=codex", 45),
+        ("GET", "/model", 45),
+        ("PUT", "/model", 45),
+        ("GET", "/topics/-123.4/model", 45),
+        ("PUT", "/topics/-123.4/model", 45),
+    ],
+)
+async def test_slow_provider_requests_get_longer_upstream_timeout(method, path, total):
     client = MagicMock()
     response = client.request.return_value.__aenter__.return_value
     response.status = 200
     response.json = AsyncMock(return_value={})
     bridge = BridgeClient("http://bridge.invalid", "fixture-token", client)
 
-    assert await bridge.request("GET", path) == (200, {})
+    assert await bridge.request(method, path) == (200, {})
 
     timeout = client.request.call_args.kwargs["timeout"]
     if total is None:

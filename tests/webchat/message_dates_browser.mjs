@@ -253,6 +253,7 @@ async function chatFocus(browser) {
         await route.fulfill({ json: { entries: [messages[5]], has_more: false } });
       });
       const historyRequest = page.waitForRequest(historyUrl);
+      await page.locator('#gSearch').click();
       const search = page.locator('#q');
       await page.locator('#tlist [data-tid="1.3"]').click();
       await historyRequest;

@@ -679,7 +679,7 @@ try {
   await page.locator('#cliResult').waitFor({state:'visible'});await page.locator('#cliClose').click();
 
   if(width<=760)await page.locator('[data-route="list"]').click();
-  await page.locator('#q').fill('Example');await page.locator('#markAllRead').click();
+  await page.locator('#gSearch').click();await page.locator('#q').fill('Example');await page.locator('#markAllRead').click();
   await page.waitForFunction(()=>!document.querySelector('#markAllRead').disabled&&!document.querySelector('#tlist .unread'));
   await page.screenshot({path:path.join(artifactDir,`topics-read-${width}.png`),fullPage:true});
 
@@ -1857,7 +1857,7 @@ for (const outcome of ['authenticated', 'anonymous', 'bridge-down', 'network-err
     const exports=name==='./router.js'?['initRouter','renderRoute']
       :name==='./auth.js'?['initAuth','notify']
       :[{'./vault.js':'initVault','./cli-login.js':'initCliLogin','./account.js':'initAccount','./manage.js':'initManage','./files.js':'initFiles',
-          './topics.js':'initTopics','./chat.js':'initChat','./i18n.js':'loadI18n','./theme.js':'initTheme'}[name]];
+          './topics.js':'initTopics','./chat.js':'initChat','./search.js':'initSearch','./model.js':'initModel','./i18n.js':'loadI18n','./theme.js':'initTheme'}[name]];
     const stub=new vm.SyntheticModule(exports,function(){
       for(const key of exports)this.setExport(key,key==='initAuth'?async()=>{
         await new Promise(resolve=>{finish=resolve});
@@ -3134,6 +3134,61 @@ def test_message_dates_browser(tmp_path: Path, scenario: str) -> None:
     config.write_text(json.dumps(settings))
     result = subprocess.run(
         ["node", "tests/webchat/message_dates_browser.mjs", str(config), scenario],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(
+    not os.environ.get("DTW_PLAYWRIGHT_MODULE"),
+    reason="Set DTW_PLAYWRIGHT_MODULE for search browser checks",
+)
+def test_search_browser(tmp_path: Path) -> None:
+    config = tmp_path / "search.json"
+    config.write_text(
+        json.dumps(
+            {
+                "static": str(STATIC),
+                "csp": CSP,
+                "starflowCsp": STARFLOW_CSP,
+                "shots": str(tmp_path / "shots"),
+                "chromium": os.environ.get("DTW_CHROMIUM_EXECUTABLE"),
+                "locales": {locale: load_web_strings(locale) for locale in ("en", "ko")},
+            }
+        )
+    )
+    result = subprocess.run(
+        ["node", "tests/webchat/search_browser.mjs", str(config)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(
+    not os.environ.get("DTW_PLAYWRIGHT_MODULE"),
+    reason="Set DTW_PLAYWRIGHT_MODULE for model dialog browser checks",
+)
+def test_model_browser(tmp_path: Path) -> None:
+    config = tmp_path / "model.json"
+    config.write_text(
+        json.dumps(
+            {
+                "static": str(STATIC),
+                "csp": CSP,
+                "starflowCsp": STARFLOW_CSP,
+                "chromium": os.environ.get("DTW_CHROMIUM_EXECUTABLE"),
+                "locales": {locale: load_web_strings(locale) for locale in ("en", "ko")},
+            }
+        )
+    )
+    result = subprocess.run(
+        ["node", "tests/webchat/model_browser.mjs", str(config)],
         capture_output=True,
         text=True,
         check=False,

@@ -601,6 +601,8 @@ def create_app(
         ("/topics", ("GET", "POST")),
         ("/topics/seen-all", ("POST",)),
         ("/topics/{tid}/seen", ("PUT",)),
+        ("/model", ("GET", "PUT")),
+        ("/topics/{tid}/model", ("GET", "PUT")),
         ("/topics/{tid}/cron", ("GET", "POST")),
         ("/topics/{tid}/cron/preview", ("POST",)),
         ("/topics/{tid}/cron/{id}", ("GET", "PUT", "DELETE")),
