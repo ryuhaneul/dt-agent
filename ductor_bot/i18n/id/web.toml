@@ -540,6 +540,16 @@ day_6 = "Sab"
 run_success = "Berhasil"
 run_failed = "Gagal"
 
+[filelist]
+topic_title = "Berkas topik"
+all_title = "Semua berkas"
+all_description = "Berkas yang dibagikan di semua topik"
+search_topic = "Cari nama berkas"
+search_all = "Cari nama berkas atau topik"
+count = "{n} berkas"
+empty = "Belum ada berkas yang dibagikan"
+more = "Tampilkan lainnya"
+
 [attach]
 expired = "Dihapus setelah masa penyimpanan berakhir."
 title = "Lampiran"

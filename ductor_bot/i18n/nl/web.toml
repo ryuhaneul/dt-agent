@@ -540,6 +540,16 @@ day_6 = "Za"
 run_success = "Geslaagd"
 run_failed = "Mislukt"
 
+[filelist]
+topic_title = "Bestanden van onderwerp"
+all_title = "Alle bestanden"
+all_description = "Uitgewisselde bestanden uit alle onderwerpen"
+search_topic = "Bestandsnamen zoeken"
+search_all = "Bestands- of onderwerpnamen zoeken"
+count = "Bestanden: {n}"
+empty = "Nog geen bestanden uitgewisseld"
+more = "Meer tonen"
+
 [attach]
 expired = "Verwijderd na afloop van de bewaartermijn."
 title = "Bijlagen"

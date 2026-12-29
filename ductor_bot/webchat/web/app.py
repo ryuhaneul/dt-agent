@@ -613,6 +613,8 @@ def create_app(
         ("/topics/{tid}", ("PATCH", "DELETE")),
         ("/topics/{tid}/messages", ("GET", "POST")),
         ("/topics/{tid}/messages/{entry_id}/attachments", ("GET",)),
+        ("/topics/{tid}/attachments", ("GET",)),
+        ("/attachments", ("GET",)),
         ("/topics/{tid}/abort", ("POST",)),
         ("/topics/{tid}/turns/{turn_id}/cancel", ("POST",)),
         ("/topics/{tid}/buttons", ("POST",)),

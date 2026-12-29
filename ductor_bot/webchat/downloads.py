@@ -11,6 +11,7 @@ import re
 import stat
 import tempfile
 import warnings
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -98,6 +99,20 @@ class DownloadAttachment:
     preview: Path | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ListedFile:
+    """One authorized attachment of a recorded message, not yet opened."""
+
+    tid: str
+    entry: Entry
+    path: Path
+    metadata: dict[str, Any]
+
+
+def _url(tid: str, entry_id: str, attachment_id: str) -> str:
+    return f"/api/topics/{quote(tid, safe='')}/messages/{entry_id}/attachments/{attachment_id}"
+
+
 class AttachmentDownloads:
     def __init__(self, workspace: Path, index: AttachmentIndex, cache: Path) -> None:
         self.workspace = workspace.absolute()
@@ -152,7 +167,9 @@ class AttachmentDownloads:
                     Path(temporary).unlink()
             stream.seek(0)
 
-    def _describe(self, path: Path, metadata: dict[str, Any]) -> DownloadAttachment | None:
+    def _describe(
+        self, path: Path, metadata: dict[str, Any], *, thumbnail: bool = True
+    ) -> DownloadAttachment | None:
         try:
             with open_regular(path) as stream:
                 info = os.fstat(stream.fileno())
@@ -178,7 +195,9 @@ class AttachmentDownloads:
                     "inline_allowed": bool(inline),
                 }
                 preview = (
-                    self._thumbnail(stream, info, path) if inline and _image_mime(stream) else None
+                    self._thumbnail(stream, info, path)
+                    if thumbnail and inline and _image_mime(stream)
+                    else None
                 )
                 return DownloadAttachment(path, description, preview)
         except FileNotFoundError:
@@ -198,8 +217,10 @@ class AttachmentDownloads:
         except (OSError, ValueError):
             return None
 
-    async def list(self, tid: str, entry: Entry) -> list[DownloadAttachment]:
-        indexed = await self.index.get(tid, entry.id)
+    def candidates(
+        self, entry: Entry, indexed: list[dict[str, Any]]
+    ) -> list[tuple[Path, dict[str, Any]]]:
+        """The attachments this message may serve, by provenance, role, source and path."""
         candidates = []
         for metadata in indexed:
             path = Path(metadata["path"])
@@ -224,17 +245,47 @@ class AttachmentDownloads:
                 )
                 if received or uploaded:
                     candidates.append((self.workspace / path, metadata))
-        result = []
-        seen = set()
+        unique: dict[Path, dict[str, Any]] = {}
         for path, metadata in candidates:
-            if path in seen:
+            unique.setdefault(path, metadata)
+        return list(unique.items())
+
+    def describe_listed(self, files: Sequence[ListedFile]) -> Sequence[dict[str, Any]]:
+        """File-list rows. Opens each file but never creates a thumbnail."""
+        rows = []
+        for file in files:
+            item = self._describe(file.path, file.metadata, thumbnail=False)
+            if item is None:
                 continue
-            seen.add(path)
+            expired = item.metadata.get("status") == "expired"
+            base = None if expired else _url(file.tid, file.entry.id, file.metadata["id"])
+            row = {
+                "tid": file.tid,
+                "entry_id": file.entry.id,
+                "id": file.metadata["id"],
+                "name": file.metadata["name"],
+                "size": item.metadata["size"],
+                "ts": file.entry.ts,
+                "role": file.entry.role,
+                "download_url": base,
+                # Decided by type alone; /preview builds the thumbnail on demand.
+                "preview_url": base + "/preview"
+                if base and item.metadata["inline_allowed"]
+                else None,
+            }
+            if expired:
+                row["status"] = "expired"
+            rows.append(row)
+        return rows
+
+    async def list(self, tid: str, entry: Entry) -> list[DownloadAttachment]:
+        result = []
+        for path, metadata in self.candidates(entry, await self.index.get(tid, entry.id)):
             async with self._images:
                 item = await asyncio.to_thread(self._describe, path, metadata)
             if item is None:
                 continue
-            base = f"/api/topics/{quote(tid, safe='')}/messages/{entry.id}/attachments/{metadata['id']}"
+            base = _url(tid, entry.id, metadata["id"])
             item.metadata.update(
                 download_url=base,
                 original_url=base + "?inline=1" if item.metadata["inline_allowed"] else None,

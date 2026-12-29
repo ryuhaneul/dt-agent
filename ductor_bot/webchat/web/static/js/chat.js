@@ -499,11 +499,11 @@ function refreshCalendar() {
     renderThread({ changes: {}, calendar });
   } else if (midnightTimer === null) scheduleMidnight(calendar.now);
 }
-function messageDate(ts) {
+export function messageDate(ts) {
   const date = ts ? new Date(ts) : null;
   return date && Number.isFinite(+date) ? date : null;
 }
-function messageFormats() {
+export function messageFormats() {
   const locale = document.documentElement.lang;
   if (dateLocale !== locale || dateZone !== calendarZone) {
     dateLocale = locale;
@@ -525,7 +525,11 @@ function messageTime(ts) {
 function streamTimestamp(turn) {
   return turn.finished ?? turn.startedAt ?? turn.received;
 }
-function localDay(date) {
+// The day heading of a message: today by name, otherwise the date in the viewer's time zone.
+export function dayLabel(date) {
+  return localDay(date) === calendarDay ? t('chat.today') : date ? messageFormats().day.format(date) : '—';
+}
+export function localDay(date) {
   return date ? `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}` : '';
 }
 function threadGroups(rows) {
@@ -539,7 +543,7 @@ function threadGroups(rows) {
       const day = localDay(date), imported = !!row.entry?.imported;
       const dayKey = showDay ? `${day}:${imported}` : null;
       if (dayKey !== group?.dayKey) {
-        const label = day === calendarDay ? t('chat.today') : date ? messageFormats().day.format(date) : '—';
+        const label = dayLabel(date);
         const divider = !showDay ? '' : imported ? `${label} · ${t('chat.imported_day')}` : label;
         group = { dayKey, key: `${dayKey}:${row.key}`, divider, rows: [] };
         groups.push(group);

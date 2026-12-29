@@ -11,7 +11,15 @@ import mimetypes
 import os
 import tempfile
 from bisect import bisect_left, bisect_right
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import asdict, dataclass, field, replace
 from itertools import pairwise
 from pathlib import Path
@@ -61,6 +69,15 @@ class _HistoryIndex:
     last: Entry | None
 
 
+@dataclass(frozen=True, slots=True)
+class _Origins:
+    """Remembered sender and time of messages that have attachments."""
+
+    key: tuple[int, int, int, int]
+    found: dict[str, Entry]
+    missing: set[str]
+
+
 def _file_key(stream: BinaryIO) -> tuple[int, int, int, int]:
     info = os.fstat(stream.fileno())
     return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size
@@ -96,6 +113,7 @@ class HistoryStore:
         self._locks: dict[str, asyncio.Lock] = {}
         self._sequences: dict[str, tuple[int, int]] = {}
         self._indexes: dict[str, _HistoryIndex] = {}
+        self._origins: dict[str, _Origins] = {}
         self._metadata_compacted_sizes: dict[str, int] = {}
         self._selector_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
@@ -432,6 +450,49 @@ class HistoryStore:
             entries = await asyncio.to_thread(self._read, self._path(tid))
         return next((entry for entry in entries if entry.id == entry_id), None)
 
+    def _read_origins(
+        self, tid: str, ids: set[str], also: set[str], cached: _Origins | None
+    ) -> _Origins | None:
+        path = self._path(tid)
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return None
+        key = info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size
+        if cached is not None and cached.key != key:
+            # Pruning and import removal, possibly in another process, replace or shrink the
+            # file. After a plain append only the absent ids need another look.
+            replaced = cached.key[:2] != key[:2] or key[3] < cached.key[3]
+            cached = None if replaced else _Origins(key, cached.found, set())
+        if cached is not None and ids <= cached.found.keys() | cached.missing:
+            return cached
+        found = dict(cached.found) if cached else {}
+        missing = set(cached.missing) if cached else set()
+        wanted = (ids | also) - found.keys()
+        with exclusive_file_lock(path):
+            for entry in self._read(path):
+                if entry.id in wanted and entry.id not in found:
+                    found[entry.id] = replace(entry, text="", title=None, import_ref=None)
+        missing |= wanted - found.keys()
+        return _Origins(key, found, missing)
+
+    async def origins(
+        self, tid: str, entry_ids: Collection[str], *, also: Collection[str] = ()
+    ) -> dict[str, Entry]:
+        """Text-free entries for messages with attachments, reading history only for new ids.
+
+        When a read is needed for *entry_ids*, the *also* ids are remembered from it too.
+        """
+        async with self._lock(tid):
+            origins = await asyncio.to_thread(
+                self._read_origins, tid, set(entry_ids), set(also), self._origins.get(tid)
+            )
+            if origins is None:
+                self._origins.pop(tid, None)
+                return {}
+            self._origins[tid] = origins
+        return {ident: origins.found[ident] for ident in entry_ids if ident in origins.found}
+
     async def mark_answered(self, tid: str, entry_id: str, label: str) -> bool:
         """Atomically claim an existing button response once across processes."""
         if not label:
@@ -713,6 +774,7 @@ class HistoryStore:
             self._sequences.pop(tid, None)
             self._metadata_compacted_sizes.pop(tid, None)
             self._indexes.pop(tid, None)
+            self._origins.pop(tid, None)
             return count
 
     async def delete(self, tid: str) -> int:
@@ -774,6 +836,7 @@ class HistoryStore:
                 )
                 removed = len(entries) - len(remaining)
             self._sequences.pop(tid, None)
+            self._origins.pop(tid, None)
             return removed
 
     async def remove_imported(self) -> int:

@@ -540,6 +540,16 @@ day_6 = "토"
 run_success = "성공"
 run_failed = "실패"
 
+[filelist]
+topic_title = "토픽 파일"
+all_title = "전체 파일"
+all_description = "모든 토픽에서 주고받은 파일"
+search_topic = "파일 이름 검색"
+search_all = "파일·토픽 이름 검색"
+count = "{n}개"
+empty = "주고받은 파일이 없어요"
+more = "더 보기"
+
 [attach]
 expired = "보관 기한이 지나 삭제됨"
 title = "첨부"

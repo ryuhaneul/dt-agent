@@ -540,6 +540,16 @@ day_6 = "Сб"
 run_success = "Успешно"
 run_failed = "Ошибка"
 
+[filelist]
+topic_title = "Файлы темы"
+all_title = "Все файлы"
+all_description = "Файлы из всех тем"
+search_topic = "Поиск по имени файла"
+search_all = "Поиск по файлу или теме"
+count = "Файлов: {n}"
+empty = "Файлов пока нет"
+more = "Показать ещё"
+
 [attach]
 expired = "Удалено по истечении срока хранения."
 title = "Вложения"

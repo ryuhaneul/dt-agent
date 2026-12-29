@@ -73,7 +73,7 @@ from ductor_bot.webchat.commands import (
     parse_command,
 )
 from ductor_bot.webchat.cron_api import register_cron_routes
-from ductor_bot.webchat.downloads import AttachmentDownloads, stream_attachment
+from ductor_bot.webchat.downloads import AttachmentDownloads, ListedFile, stream_attachment
 from ductor_bot.webchat.files import WebFileError, WebFiles
 from ductor_bot.webchat.read_state import ReadState
 from ductor_bot.webchat.secret import WebSecrets
@@ -798,8 +798,14 @@ def _register_conversation_routes(  # noqa: C901, PLR0915
         tid = request.match_info["tid"]
         if await topics.lookup(tid) is None:
             return _error("unknown_topic", 404)
+        entry_id = request.match_info["entry_id"]
         try:
-            entry = await runtime.history.get_entry(tid, request.match_info["entry_id"])
+            messages = (await attachments.index.by_topic()).get(tid, {})
+            if entry_id in messages:
+                origins = await runtime.history.origins(tid, [entry_id], also=messages.keys())
+                entry = origins.get(entry_id)
+            else:
+                entry = await runtime.history.get_entry(tid, entry_id)
         except LockTimeoutError:
             return _error("history_busy", 503)
         if entry is None:
@@ -809,6 +815,52 @@ def _register_conversation_routes(  # noqa: C901, PLR0915
             return _error("unknown_attachment", 404)
         return await stream_attachment(request, item)
 
+    async def listable_files(
+        names: dict[str, str], query: str, *, by_topic_name: bool
+    ) -> list[ListedFile]:
+        """Recorded, authorized attachments matching *query*, newest message first."""
+        indexed = await attachments.index.by_topic()
+        found = []
+        for tid, name in names.items():
+            messages = indexed.get(tid)
+            if not messages:
+                continue
+            entries = await runtime.history.origins(tid, messages.keys())
+            for entry_id, entry in entries.items():
+                for path, metadata in downloads.candidates(entry, messages[entry_id]):
+                    texts = [metadata["name"], name] if by_topic_name else [metadata["name"]]
+                    if any(query.casefold() in text.casefold() for text in texts):
+                        found.append(ListedFile(tid, entry, path, metadata))
+        # A stable sort keeps the index order of the files within one message.
+        found.sort(key=lambda file: file.entry.ts or "", reverse=True)
+        return found
+
+    async def file_list(request: web.Request) -> web.Response:
+        tid = request.match_info.get("tid")
+        query = request.query.get("q", "")
+        try:
+            offset = int(request.query.get("offset", "0"))
+        except ValueError:
+            return _error("bad_request", 400)
+        if len(query) > 200 or offset < 0:
+            return _error("bad_request", 400)
+        try:
+            if tid is None:
+                names = {topic["tid"]: topic["name"] for topic in await topics.list()}
+            elif await topics.lookup(tid) is None:
+                return _error("unknown_topic", 404)
+            else:
+                names = {tid: ""}
+            found = await listable_files(names, query, by_topic_name=tid is None)
+        except LockTimeoutError:
+            return _error("history_busy", 503)
+        files = await asyncio.to_thread(downloads.describe_listed, found[offset : offset + 100])
+        if tid is None:
+            files = [{**file, "topic": names[file["tid"]]} for file in files]
+        return web.json_response({"files": files, "total": len(found)})
+
+    app.router.add_get(f"{_PREFIX}/topics/{{tid}}/attachments", file_list)
+    app.router.add_get(f"{_PREFIX}/attachments", file_list)
     app.router.add_get(
         f"{_PREFIX}/topics/{{tid}}/messages/{{entry_id}}/attachments", entry_attachments
     )

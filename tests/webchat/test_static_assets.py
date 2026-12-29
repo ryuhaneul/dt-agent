@@ -1857,7 +1857,7 @@ for (const outcome of ['authenticated', 'anonymous', 'bridge-down', 'network-err
     const exports=name==='./router.js'?['initRouter','renderRoute']
       :name==='./auth.js'?['initAuth','notify']
       :[{'./vault.js':'initVault','./cli-login.js':'initCliLogin','./account.js':'initAccount','./manage.js':'initManage','./files.js':'initFiles',
-          './topics.js':'initTopics','./chat.js':'initChat','./search.js':'initSearch','./model.js':'initModel','./i18n.js':'loadI18n','./theme.js':'initTheme'}[name]];
+          './topics.js':'initTopics','./chat.js':'initChat','./search.js':'initSearch','./model.js':'initModel','./file-list.js':'initFileList','./i18n.js':'loadI18n','./theme.js':'initTheme'}[name]];
     const stub=new vm.SyntheticModule(exports,function(){
       for(const key of exports)this.setExport(key,key==='initAuth'?async()=>{
         await new Promise(resolve=>{finish=resolve});
@@ -3162,6 +3162,33 @@ def test_search_browser(tmp_path: Path) -> None:
     )
     result = subprocess.run(
         ["node", "tests/webchat/search_browser.mjs", str(config)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(
+    not os.environ.get("DTW_PLAYWRIGHT_MODULE"),
+    reason="Set DTW_PLAYWRIGHT_MODULE for file list browser checks",
+)
+def test_file_list_browser(tmp_path: Path) -> None:
+    config = tmp_path / "files.json"
+    config.write_text(
+        json.dumps(
+            {
+                "static": str(STATIC),
+                "csp": CSP,
+                "starflowCsp": STARFLOW_CSP,
+                "chromium": os.environ.get("DTW_CHROMIUM_EXECUTABLE"),
+                "strings": load_web_strings("ko"),
+            }
+        )
+    )
+    result = subprocess.run(
+        ["node", "tests/webchat/file_list_browser.mjs", str(config)],
         capture_output=True,
         text=True,
         check=False,

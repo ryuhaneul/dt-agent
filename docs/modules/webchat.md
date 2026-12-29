@@ -379,6 +379,20 @@ model dialog. It is disabled for read-only and Unknown topics. A save is refused
 while that conversation is answering: the dialog stays open with the choice so it
 can be saved after the reply.
 
+## File buttons
+
+The topic-list header has a button for the files of all topics, and the chat
+header one for the files of the open topic (also read-only topics, not Unknown).
+Both open one dialog that lists files newest first under day headings, each with a
+download button, and "Show more" loads older ones.
+
+The list holds files sent by you from the web or Telegram and files delivered by
+the bot. Files in old messages from before attachments were recorded are not
+listed, nor are those of deleted topics. Search matches file names, and in the
+all-topic list topic names too. A file whose original has been removed stays in
+the list, marked as such, without a download button. The API is under
+[File lists](#file-lists).
+
 ## Web commands
 
 The web bridge supports the same 31 command names as the main Telegram bot.
@@ -608,9 +622,47 @@ Browser resources below use the `/api` prefix; the bridge uses `/webchat/v1`:
 | `POST /topics/{tid}/uploads/{upload_id}/complete` | Verify the supplied `sha256` and complete |
 | `DELETE /topics/{tid}/uploads/{upload_id}` | Delete an unfinished or completed unused upload; used uploads are rejected |
 | `POST /topics/{tid}/messages` | Send `text`, `client_id` and optional `attachment_ids`; completed uploads are single-use and scoped to the same session/topic |
+| `GET /topics/{tid}/attachments` | [File list](#file-lists) of one topic |
+| `GET /attachments` | [File list](#file-lists) of all topics |
 | `GET /topics/{tid}/messages/{entry_id}/attachments` | List authorized attachment metadata and URLs |
 | `GET /topics/{tid}/messages/{entry_id}/attachments/{attachment_id}` | Download; `?inline=1` requests a permitted original image |
 | `GET /topics/{tid}/messages/{entry_id}/attachments/{attachment_id}/preview` | Retrieve an available thumbnail |
+
+### File lists
+
+`GET /topics/{tid}/attachments` lists the files exchanged in one topic;
+`GET /attachments` lists those of every topic in the web chat topic list, so deleted
+topics are left out. Both return `{"files": [...], "total": n}`, newest message
+first, with the files of one message in attachment order.
+
+| Query | Meaning |
+|---|---|
+| `q` | Optional, at most 200 characters. Case-insensitive substring of the file name; the all-topic list also matches the topic name |
+| `offset` | Matches to skip, 0 by default. A page covers 100 matches |
+
+Each file has `tid`, `entry_id`, `id`, `name`, `size`, `ts`, `role`,
+`download_url` and `preview_url` (`null` unless the file is an image). A file whose
+original has been removed has `status: "expired"` and both URLs `null`. The
+all-topic list adds `topic`, the topic name. Server paths are not included.
+
+A file is listed only if its download is authorized by the same rules as the
+message card. Whether it can actually be served (for example, it is not a symbolic
+link and is readable) is checked only for the requested page. Therefore a page can
+hold fewer than 100 files and `total` can include files that cannot be served.
+`offset` counts matches, not returned files: request the next page with
+`offset + 100`, and there is one while `offset + 100 < total`.
+
+Listing creates no thumbnails. `preview_url` is decided by the file type and the
+preview request builds the thumbnail, so it can fail for an image that is too large
+or damaged.
+
+To avoid reading a whole history file for every preview, the bot remembers in memory
+the sender and time of messages that have attachments. It reads a topic's history
+again for an unknown message, and discards what it remembers when the topic or
+imported history is removed, or the history file is replaced or shrinks.
+
+Errors are 400 `bad_request` for an invalid query, 404 `unknown_topic`, and 503
+`history_busy`.
 
 ## Master-key and secret dialogs
 

@@ -400,6 +400,8 @@ async def test_setup_new_paste_confirm_returns_to_password(site):
         ("POST", "/api/topics/-123.4/messages", {"text": "hello", "client_id": "c1"}, 202),
         ("POST", "/api/topics/-123.4/abort", None, 200),
         ("GET", "/api/search?q=a%26b%20%23c", None, 200),
+        ("GET", "/api/attachments?q=a&offset=100", None, 200),
+        ("GET", "/api/topics/-123.4/attachments?q=a", None, 200),
         ("GET", "/api/model", None, 200),
         ("PUT", "/api/model", {"model": "opus", "effort": "high"}, 200),
         ("GET", "/api/topics/-123.4/model", None, 200),
@@ -640,6 +642,9 @@ def test_session_activity_never_extends_absolute_lifetime():
         ("PUT", "/model", 45),
         ("GET", "/topics/-123.4/model", 45),
         ("PUT", "/topics/-123.4/model", 45),
+        ("GET", "/attachments?q=a", 45),
+        ("GET", "/topics/-123.4/attachments?offset=100", 45),
+        ("GET", "/topics/-123.4/messages/abc/attachments", None),
     ],
 )
 async def test_slow_provider_requests_get_longer_upstream_timeout(method, path, total):

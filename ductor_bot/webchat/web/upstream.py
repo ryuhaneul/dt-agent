@@ -55,6 +55,7 @@ class BridgeClient:
         model = re.fullmatch(r"(?:/topics/[^/]+)?/model", resource)
         cron = re.fullmatch(r"/topics/[^/]+/cron(?:/[^/]+(?:/toggle)?)?", resource)
         upload = re.fullmatch(r"/topics/[^/]+/uploads(?:/[^/]+(?:/complete)?)?", resource)
+        file_list = re.fullmatch(r"(?:/topics/[^/]+)?/attachments", resource)
         timeout = (
             aiohttp.ClientTimeout(total=120, sock_connect=5, sock_read=30)
             if upload
@@ -66,6 +67,7 @@ class BridgeClient:
                 or slot_auth_change
                 or model
                 or cron
+                or file_list
                 or codex_refresh
                 else self._client.timeout
             )

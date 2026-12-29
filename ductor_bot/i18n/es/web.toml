@@ -540,6 +540,16 @@ day_6 = "Sáb"
 run_success = "Correcta"
 run_failed = "Fallida"
 
+[filelist]
+topic_title = "Archivos del tema"
+all_title = "Todos los archivos"
+all_description = "Archivos compartidos en todos los temas"
+search_topic = "Buscar por nombre de archivo"
+search_all = "Buscar por archivo o tema"
+count = "Archivos: {n}"
+empty = "Aún no hay archivos compartidos"
+more = "Mostrar más"
+
 [attach]
 expired = "Eliminado al vencer el plazo de conservación."
 title = "Adjuntos"

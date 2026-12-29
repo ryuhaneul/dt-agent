@@ -540,6 +540,16 @@ day_6 = "Sam"
 run_success = "Réussie"
 run_failed = "Échec"
 
+[filelist]
+topic_title = "Fichiers du sujet"
+all_title = "Tous les fichiers"
+all_description = "Fichiers échangés dans tous les sujets"
+search_topic = "Rechercher un nom de fichier"
+search_all = "Rechercher un fichier ou un sujet"
+count = "Fichiers : {n}"
+empty = "Aucun fichier échangé pour le moment"
+more = "Afficher plus"
+
 [attach]
 expired = "Supprimé après la période de conservation."
 title = "Pièces jointes"

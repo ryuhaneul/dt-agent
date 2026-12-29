@@ -540,6 +540,16 @@ day_6 = "Sáb"
 run_success = "Sucesso"
 run_failed = "Falha"
 
+[filelist]
+topic_title = "Arquivos do tópico"
+all_title = "Todos os arquivos"
+all_description = "Arquivos trocados em todos os tópicos"
+search_topic = "Pesquisar nomes de arquivo"
+search_all = "Pesquisar arquivo ou tópico"
+count = "Arquivos: {n}"
+empty = "Nenhum arquivo trocado ainda"
+more = "Mostrar mais"
+
 [attach]
 expired = "Excluído após o período de retenção."
 title = "Anexos"

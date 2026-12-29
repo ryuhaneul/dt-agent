@@ -729,3 +729,44 @@ dialog::backdrop{background:rgba(0,0,0,.45);backdrop-filter:blur(2px)}
   .bar:has(.claude-slots:not([hidden])) .stat{width:auto;max-width:100%;flex-wrap:wrap;overflow:visible}
   .claude-slots{order:4;margin-left:auto}
 }
+
+/* File lists: one dialog for a topic's files and for all files. */
+@media(min-width:761px){.topics .pane-head{gap:4px}.topics .pane-head .theme-btn{width:36px;min-width:36px;height:36px;min-height:36px}}
+.file-dialog{max-width:min(720px,calc(100vw - 32px));height:min(680px,calc(100dvh - 32px))}
+.file-dialog .ac-head{border-bottom:0;padding-bottom:4px}
+.file-search{display:flex;align-items:center;gap:10px;flex:none;padding:8px 24px 14px;border-bottom:1px solid var(--rule)}
+.file-search .field{flex:1;min-width:0;min-height:42px}
+.file-count{font-size:.8rem;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.file-body{flex:1;min-height:0;padding:0 16px 16px;overflow-anchor:none}
+.file-body ul{list-style:none;margin:0;padding:0}
+.file-day{position:sticky;top:0;z-index:1;margin:0;padding:12px 8px 6px;background:var(--surface);font-size:.78rem;font-weight:700;color:var(--muted);font-variant-numeric:tabular-nums}
+.file-row{display:grid;grid-template-columns:44px minmax(0,1fr) 40px;align-items:center;gap:12px;padding:7px 8px;border-radius:8px}
+.file-row:hover{background:var(--hover)}
+.file-thumb{display:grid;place-items:center;width:44px;height:44px;overflow:hidden;border:1px solid var(--rule);border-radius:7px;background:var(--bg);font:600 .68rem var(--mono);color:var(--muted);letter-spacing:.02em}
+.file-thumb img{width:100%;height:100%;object-fit:cover}
+.file-thumb svg{width:20px;height:20px}
+.file-name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;font-size:.92rem;font-weight:600;line-height:1.4}
+/* The topic name gives way first, down to 2em; then the time wraps rather than being cut. */
+.file-meta{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:.35em;font-size:.78rem;line-height:1.5;color:var(--muted);font-variant-numeric:tabular-nums}
+.file-meta>span{white-space:nowrap}
+.file-meta>.file-expired{white-space:normal}
+.file-topic{flex:1 1 2em;max-width:max-content;overflow:hidden;text-overflow:ellipsis;font-weight:600;color:var(--accent)}
+.file-dl{display:grid;place-items:center;width:40px;height:40px;border:1px solid transparent;border-radius:8px;color:var(--accent)}
+.file-dl:hover{border-color:var(--rule);background:var(--surface)}
+.file-dl:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.file-dl svg{width:19px;height:19px}
+.file-row.gone .file-name{color:var(--muted);font-weight:500}
+.file-row.gone .file-thumb{border-style:dashed}
+.file-more{display:flex;margin:12px auto 0}
+@media(max-width:760px){
+  .file-dialog{width:100%;max-width:100%;height:calc(100dvh - 65px);max-height:calc(100dvh - 65px);inset:65px 0 0;margin:0;border:0;border-top:1px solid var(--rule);border-radius:0}
+  .file-dialog::backdrop{mask-image:linear-gradient(transparent 65px,#000 65px)}
+  .file-dialog .ac-head{padding-inline:16px}
+  .file-dialog .ac-close{width:44px;min-width:44px;height:44px;min-height:44px}
+  .file-search{padding:8px 16px 12px}
+  .file-search .field{font-size:16px}
+  .file-body{padding:0 8px 16px}
+  .file-row{grid-template-columns:44px minmax(0,1fr) 44px}
+  .file-dl{width:44px;height:44px}
+  .file-name{-webkit-line-clamp:3}
+}

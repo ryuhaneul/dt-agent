@@ -110,6 +110,8 @@ TEST_ALLOWED = {
     "tests/webchat/test_commands.py": "Korean command mirror expectations",
     "tests/webchat/test_bridge_api.py": "Korean system topic names from a Korean bot locale",
     "tests/webchat/test_static_assets.py": "Korean system topic names replaced by the display language",
+    "tests/webchat/test_file_list.py": "Korean file name and search sample",
+    "tests/webchat/file_list_browser.mjs": "Hangul composition input sample",
     "scripts/tests/test_home.py": "non-ASCII home path sample",
     "scripts/tests/test_login.py": "non-ASCII config value sample",
     "scripts/tests/test_logout_status.py": "Korean API key slot label in host slot lists",

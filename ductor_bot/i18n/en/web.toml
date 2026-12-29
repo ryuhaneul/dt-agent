@@ -540,6 +540,16 @@ day_6 = "Sat"
 run_success = "Success"
 run_failed = "Failed"
 
+[filelist]
+topic_title = "Topic files"
+all_title = "All files"
+all_description = "Files shared in all topics"
+search_topic = "Search file names"
+search_all = "Search file or topic names"
+count = "Files: {n}"
+empty = "No files have been shared yet"
+more = "Show more"
+
 [attach]
 expired = "Deleted after the retention period."
 title = "Attachments"

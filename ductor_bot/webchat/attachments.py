@@ -174,6 +174,14 @@ class AttachmentIndex:
             for entry_id in entry_ids
         }
 
+    async def by_topic(self) -> dict[str, dict[str, list[dict[str, Any]]]]:
+        """Every message that currently has attachments, grouped by topic."""
+        topics: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        for (tid, entry_id), items in (await self._snapshot()).items():
+            if items:
+                topics.setdefault(tid, {})[entry_id] = items
+        return topics
+
     async def get(self, tid: str, entry_id: str) -> list[dict[str, Any]]:
         return (await self.get_many(tid, [entry_id]))[entry_id]
 

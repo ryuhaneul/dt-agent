@@ -7,6 +7,7 @@ import { initTopics } from './topics.js';
 import { initChat } from './chat.js';
 import { initSearch } from './search.js';
 import { initModel } from './model.js';
+import { initFileList } from './file-list.js';
 import { loadI18n } from './i18n.js';
 import { initTheme } from './theme.js';
 import { initRouter, renderRoute } from './router.js';
@@ -21,6 +22,7 @@ async function start() {
     initChat();
     initSearch();
     initModel();
+    initFileList();
     initManage();
     initFiles();
     initCliLogin();

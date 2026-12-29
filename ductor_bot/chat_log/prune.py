@@ -98,6 +98,7 @@ class RetentionPruner:
                     else:
                         path.unlink()
                     self.history._sequences.pop(tid, None)
+                    self.history._origins.pop(tid, None)
         return result
 
     def _metadata_file(self, tid: str, cutoff: datetime, dry_run: bool) -> int:

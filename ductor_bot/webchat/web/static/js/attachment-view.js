@@ -3,7 +3,7 @@ import { esc } from './md.js';
 import { t } from './i18n.js';
 
 const SAFE_IMAGES=new Set(['image/jpeg','image/png','image/webp','image/gif','image/bmp']);
-const sizeLabel=size=>size<1024?`${size} B`:size<1024**2?`${(size/1024).toFixed(1)} KiB`:`${(size/1024**2).toFixed(1)} MiB`;
+export const sizeLabel=size=>size<1024?`${size} B`:size<1024**2?`${(size/1024).toFixed(1)} KiB`:`${(size/1024**2).toFixed(1)} MiB`;
 const HEADER=/\[INCOMING FILE\]\nThe user sent you a file via (?:Web|Telegram)\.\nPath: ([^\n]+)\nType: ([^\n]+)\nOriginal filename: ([^\n]+)\n\nCheck tools\/media_tools\/CLAUDE\.md for file handling instructions\.(?:\nWeb attachments are in a temporary folder \([^\n]*\); if the user asks to keep them, copy them to a workspace location outside cleanup-managed directories\.)?(?:\nThis is (?:an audio\/voice message|a video file)\.[^\n]*)?/g;
 function belongs(match,item){return match[3]===item.name && (match[1]===item.path || match[1].split('/').at(-1)===item.path);}
 function caption(text,list){

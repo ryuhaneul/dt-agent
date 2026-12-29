@@ -540,6 +540,16 @@ day_6 = "Sa"
 run_success = "Erfolgreich"
 run_failed = "Fehlgeschlagen"
 
+[filelist]
+topic_title = "Dateien im Thema"
+all_title = "Alle Dateien"
+all_description = "Ausgetauschte Dateien aus allen Themen"
+search_topic = "Dateinamen suchen"
+search_all = "Datei- oder Themennamen suchen"
+count = "Dateien: {n}"
+empty = "Noch keine Dateien ausgetauscht"
+more = "Mehr anzeigen"
+
 [attach]
 expired = "Nach Ablauf der Aufbewahrungsfrist gelöscht."
 title = "Anhänge"
