@@ -4,6 +4,7 @@
 
 [session]
 exit_after_answer = "_CLI berhenti dengan kode {code} setelah jawaban ini. Permintaan tidak dijalankan ulang; sebagian pekerjaan mungkin belum selesai._"
+model_fallback = "_Karena pengaman Claude, jawaban ini dilanjutkan oleh model lain: {original} → {fallback}_"
 error_header = "**Error Sesi**"
 error_body = """\
 [{model}] Terjadi kesalahan.

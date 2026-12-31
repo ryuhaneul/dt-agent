@@ -2921,3 +2921,118 @@ async def test_claude_stale_exit_after_answer(monkeypatch, tmp_path, path, stale
                                             returncode=1, stale_killed=stale))
             expected[-1] = expected[-1].model_copy(update={"exit_after_answer": flag})
             assert events == expected
+
+
+def _fallback_record(original="model-a", fallback="model-b"):
+    return {
+        "type": "system",
+        "subtype": "model_refusal_fallback",
+        "original_model": original,
+        "fallback_model": fallback,
+    }
+
+
+_MALFORMED_FALLBACKS = [_fallback_record(original=5), _fallback_record(fallback="")]
+
+
+@pytest.mark.parametrize(
+    ("fallbacks", "expected"),
+    [
+        ([], None),
+        (_MALFORMED_FALLBACKS, None),
+        (
+            [_fallback_record(), _fallback_record("model-b", "model-c"), *_MALFORMED_FALLBACKS],
+            ("model-b", "model-c"),
+        ),
+    ],
+)
+def test_parse_response_model_fallback(fallbacks, expected):
+    from ductor_bot.cli.types import ModelFallback
+
+    records = [*fallbacks, {"type": "result", "result": "answer"}]
+    response = _parse_response(json.dumps(records).encode(), b"", 0)
+    assert (response.result, response.is_error) == ("answer", False)
+    assert response.model_fallback == (ModelFallback(*expected) if expected else None)
+
+
+@pytest.mark.parametrize("path", ["no-slot", "probe", "rotation"])
+@pytest.mark.parametrize("malformed", [False, True])
+@pytest.mark.parametrize("code", [0, 7])
+async def test_streaming_model_fallback(monkeypatch, tmp_path, path, malformed, code):
+    from ductor_bot.cli.types import ExitAfterAnswer, ModelFallback
+
+    accounts = [] if path == "no-slot" else ["claude-a"]
+    cli = _make_cli(
+        monkeypatch, ductor_home=tmp_path, working_dir=str(tmp_path), claude_accounts=accounts
+    )
+    if path == "probe":
+        assert cli._registry is not None
+        cli._registry.save(SlotSnapshot(cooldowns={"claude-a": 9999999999}))
+    fallbacks = (
+        _MALFORMED_FALLBACKS
+        if malformed
+        else [_fallback_record(), _fallback_record("model-b", "model-c")]
+    )
+    records = [
+        *fallbacks,
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "body"}]}},
+        {"type": "result", "result": "body"},
+    ]
+    proc = _fake_streaming_process(
+        [json.dumps(record).encode() + b"\n" for record in records], returncode=code
+    )
+    with patch(_EXEC_PATH, return_value=proc):
+        events = await _collect_stream(cli)
+    results = [event for event in events if isinstance(event, ResultEvent)]
+    assert (results[0].result, results[0].is_error) == ("body", False)
+    # The service reads the last result; without a slot, a non-zero exit adds one more.
+    assert len(results) == (2 if code and path == "no-slot" else 1)
+    final = results[-1]
+    assert final.exit_after_answer == (ExitAfterAnswer(code, "body") if code else None)
+    assert final.model_fallback == (None if malformed else ModelFallback("model-b", "model-c"))
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("first_falls_back", [False, True])
+async def test_model_fallback_is_tracked_per_slot_attempt(
+    monkeypatch, tmp_path, streaming, first_falls_back
+):
+    from ductor_bot.cli.types import ModelFallback
+
+    home = tmp_path / "ductor-home"
+    (home / "workspace").mkdir(parents=True)
+    cli = _make_cli(
+        monkeypatch,
+        working_dir=str(home / "workspace"),
+        ductor_home=home,
+        claude_accounts=["claude", "claude-alt"],
+        user_timezone="UTC",
+    )
+
+    def proc(result, *, is_error, falls_back):
+        records = [_fallback_record()] if falls_back else []
+        records.append({"type": "result", "result": result, "is_error": is_error})
+        if streaming:
+            return _fake_streaming_process(
+                [json.dumps(record).encode() + b"\n" for record in records],
+                returncode=int(is_error),
+            )
+        return _fake_process(stdout=json.dumps(records).encode(), returncode=int(is_error))
+
+    procs = [
+        proc(
+            "Claude rate limit reached, resets 3pm", is_error=True, falls_back=first_falls_back
+        ),
+        proc("answer", is_error=False, falls_back=not first_falls_back),
+    ]
+    with patch(_EXEC_PATH, side_effect=procs) as execute:
+        if streaming:
+            events = await _collect_stream(cli)
+            (response,) = [event for event in events if isinstance(event, ResultEvent)]
+        else:
+            response = await cli.send("hello")
+    assert execute.call_count == 2
+    assert response.result.endswith("answer")
+    assert response.model_fallback == (
+        None if first_falls_back else ModelFallback("model-a", "model-b")
+    )

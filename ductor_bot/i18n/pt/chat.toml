@@ -5,6 +5,7 @@
 
 [session]
 exit_after_answer = "_A CLI encerrou com o código {code} após esta resposta. A solicitação não foi executada novamente; parte do trabalho pode estar incompleta._"
+model_fallback = "_Devido às proteções do Claude, outro modelo continuou esta resposta: {original} → {fallback}_"
 error_header = "**Erro de Sessão**"
 error_body = """\
 [{model}] Algo deu errado.

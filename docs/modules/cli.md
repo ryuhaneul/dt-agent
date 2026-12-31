@@ -150,6 +150,8 @@ Recovery triggers handled in orchestrator flows:
 
 The response models and final stream events carry optional `exit_after_answer` metadata when a CLI reports a final answer without an error flag but the process exits with a positive integer code. It contains the exit code and the untruncated answer, which may be empty. It is absent for exit code zero, signal termination, timeouts, stale-process cleanup, error-marked results, or output without a final answer. Background tasks use this metadata for failure classification. Normal chat, foreground named sessions, the heartbeat and inter-agent requests read it as described in orchestrator.md, and background named sessions as described in background.md; session injection does not yet.
 
+Claude emits a `system` event with subtype `model_refusal_fallback` when a refusal makes it retry the turn on another model. The response models and the final stream event carry its two model ids as optional `model_fallback` (the last event of the turn wins, and each account-slot attempt is tracked on its own). An event without both ids as non-empty strings is ignored. Normal chat, foreground named sessions and heartbeat alerts show a notice for it; background tasks, cron, delegations and background named sessions do not.
+
 ## Provider specifics
 
 ### Claude

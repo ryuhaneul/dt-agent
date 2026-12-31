@@ -72,12 +72,19 @@ from ductor_bot.cli.slot_rotation import (
 )
 from ductor_bot.cli.stream_events import (
     AssistantTextDelta,
+    ModelFallbackEvent,
     ResultEvent,
     StreamEvent,
     ToolUseEvent,
+    parse_model_fallback,
     parse_stream_line,
 )
-from ductor_bot.cli.types import CLIResponse, ExitAfterAnswer, make_exit_after_answer
+from ductor_bot.cli.types import (
+    CLIResponse,
+    ExitAfterAnswer,
+    ModelFallback,
+    make_exit_after_answer,
+)
 from ductor_bot.config import resolve_user_timezone
 
 if TYPE_CHECKING:
@@ -114,11 +121,15 @@ class _StreamAnswer:
 
     text: list[str] = field(default_factory=list)
     answer: str | None = None
+    model_fallback: ModelFallback | None = None
 
     def observe(self, event: StreamEvent) -> None:
         if isinstance(event, AssistantTextDelta):
             self.text.append(event.text)
+        elif isinstance(event, ModelFallbackEvent):
+            self.model_fallback = event.model_fallback
         elif isinstance(event, ResultEvent):
+            event.model_fallback = self.model_fallback
             self.answer = None if event.is_error else (event.result or "".join(self.text))
 
     def exit_after_answer(self, code: int | None) -> ExitAfterAnswer | None:
@@ -863,6 +874,7 @@ class ClaudeCodeCLI(BaseCLI):
                             "exit_after_answer": stream_answer.exit_after_answer(
                                 result.process.returncode
                             ),
+                            "model_fallback": stream_answer.model_fallback,
                         }
                     )
                 yield out
@@ -1080,7 +1092,16 @@ def _parse_response(
     # JSON array of events (system init, assistant messages, rate-limit, result)
     # instead of a single dict. Extract the final 'result' entry so downstream
     # code still receives a dict.
+    model_fallback = None
     if isinstance(data, list):
+        model_fallback = next(
+            (
+                found
+                for evt in reversed(data)
+                if isinstance(evt, dict) and (found := parse_model_fallback(evt))
+            ),
+            None,
+        )
         result_entry = next(
             (
                 evt
@@ -1106,6 +1127,7 @@ def _parse_response(
         duration_ms=data.get("duration_ms"),
         duration_api_ms=data.get("duration_api_ms"),
         num_turns=data.get("num_turns"),
+        model_fallback=model_fallback,
     )
 
     if response.is_error:

@@ -392,6 +392,7 @@ class CLIService:
             duration_api_ms=result_event.duration_api_ms,
             num_turns=result_event.num_turns,
             exit_after_answer=None if timed_out else result_event.exit_after_answer,
+            model_fallback=result_event.model_fallback,
         )
         response = _cli_response_to_agent_response(cli_resp)
         if (
@@ -457,6 +458,7 @@ class CLIService:
             stream_fallback=True,
             stderr=resp.stderr,
             exit_after_answer=resp.exit_after_answer,
+            model_fallback=resp.model_fallback,
         )
 
     def resolve_provider(self, request: AgentRequest) -> tuple[str, str]:
@@ -573,4 +575,5 @@ def _cli_response_to_agent_response(
         stream_fallback=stream_fallback,
         stderr=resp.stderr,
         exit_after_answer=resp.exit_after_answer,
+        model_fallback=resp.model_fallback,
     )

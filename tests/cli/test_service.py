@@ -895,3 +895,28 @@ async def test_streaming_text_before_result_skips_invisible_fragments(fragments,
     result = _finish_normal(response)
     assert result.text == "B"
     assert result.full_text == expected
+
+
+@pytest.mark.parametrize("path", ["execute", "stream", "fallback"])
+async def test_model_fallback_service_paths(path: str) -> None:
+    from ductor_bot.cli.stream_events import ResultEvent
+    from ductor_bot.cli.types import ModelFallback
+
+    svc = _make_service()
+    fallback = ModelFallback("model-a", "model-b")
+
+    async def fake_stream(*_args: Any, **_kwargs: Any) -> AsyncGenerator[StreamEvent, None]:
+        yield ResultEvent(type="result", result="answer", model_fallback=fallback)
+
+    mock_cli = MagicMock()
+    mock_cli.send = AsyncMock(return_value=CLIResponse(result="answer", model_fallback=fallback))
+    mock_cli.send_streaming = (
+        MagicMock(side_effect=RuntimeError("Stream broken")) if path == "fallback" else fake_stream
+    )
+    with patch("ductor_bot.cli.service.create_cli", return_value=mock_cli):
+        request = AgentRequest(prompt="hello", chat_id=1)
+        result = (
+            await svc.execute(request) if path == "execute" else await svc.execute_streaming(request)
+        )
+    assert (result.result, result.model_fallback) == ("answer", fallback)
+    assert result.stream_fallback is (path == "fallback")

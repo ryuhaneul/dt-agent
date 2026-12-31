@@ -42,6 +42,14 @@ def make_exit_after_answer(code: int | None, answer: str | None) -> ExitAfterAns
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class ModelFallback:
+    """Model ids of a turn the CLI retried on another model after a refusal."""
+
+    original_model: str
+    fallback_model: str
+
+
 class CLIResponse(BaseModel):
     """Response from a CLI call -- provider-agnostic.
 
@@ -61,6 +69,7 @@ class CLIResponse(BaseModel):
     duration_api_ms: float | None = None
     num_turns: int | None = None
     exit_after_answer: ExitAfterAnswer | None = None
+    model_fallback: ModelFallback | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,3 +134,4 @@ class AgentResponse:
     stale_killed: bool = False
     exit_after_answer: ExitAfterAnswer | None = None
     text_before_result: str = ""  # Text before the final result in a completed Claude stream.
+    model_fallback: ModelFallback | None = None

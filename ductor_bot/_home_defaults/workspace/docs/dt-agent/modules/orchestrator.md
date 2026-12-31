@@ -73,7 +73,7 @@ See [recording](chat_log.md) and [web chat](webchat.md).
 
 - `model_name`: resolved model identifier used for the turn
 - `duration_ms`: wall-clock execution time in milliseconds
-- `exit_notice`: one-line notice for a turn whose CLI reported its answer and then exited with a code above zero (`exit_after_answer`); empty otherwise. `text` never contains it: whatever delivers the result sends the notice as a separate message after the answer.
+- `exit_notice`: notices that follow an answer, empty otherwise: one line when the CLI reported its answer and then exited with a code above zero (`exit_after_answer`), one line when Claude's safeguards made the CLI continue the answer on another model (`model_fallback`), separated by a blank line when both apply. `text` never contains it: whatever delivers the result sends the notice as a separate message after the answer.
 
 ## Command registry
 
@@ -156,6 +156,8 @@ A response carrying `exit_after_answer` is not treated as an error and is not ch
 
 The same applies to foreground named turns: `text` is the tagged answer and `exit_notice` carries the notice.
 
+A delivered answer whose response carries `model_fallback` gets the model notice in `exit_notice`, in normal and foreground named turns. Turns that end in an error, a timeout or a user stop get none. The notice does not change `text`, `full_text` or the session.
+
 ### Heartbeat flow
 
 - read-only session lookup
@@ -163,7 +165,7 @@ The same applies to foreground named turns: `text` is the tagged answer and `exi
 - cooldown checks
 - ACK-token suppression
 
-With `exit_after_answer`, an alert is returned as `ALERT` with the notice in `HeartbeatOutcome.exit_notice`; an acknowledgment-only or empty answer becomes `FAILED` with the reason `exit_after_answer`. Neither is checked for a rejected session.
+With `exit_after_answer`, an alert is returned as `ALERT` with the notice in `HeartbeatOutcome.exit_notice`; an acknowledgment-only or empty answer becomes `FAILED` with the reason `exit_after_answer`. Neither is checked for a rejected session. An alert from a response with `model_fallback` carries the model notice the same way; an acknowledgment gets none.
 
 ## Injection paths (`injection.py`)
 

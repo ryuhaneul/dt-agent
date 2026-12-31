@@ -332,6 +332,11 @@ def exit_after_answer_notice(code: int) -> str:
     return t("session.exit_after_answer", code=code)
 
 
+def model_fallback_notice(original: str, fallback: str) -> str:
+    """Build the notice shown after an answer the CLI continued on *fallback*."""
+    return t("session.model_fallback", original=original, fallback=fallback)
+
+
 def timeout_error_text(model: str, timeout_seconds: float) -> str:
     """Build the error message shown when the CLI times out."""
     minutes = int(timeout_seconds / 60)

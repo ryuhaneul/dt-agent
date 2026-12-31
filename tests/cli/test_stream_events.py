@@ -10,6 +10,7 @@ from ductor_bot.cli.gemini_events import parse_gemini_stream_line
 from ductor_bot.cli.grok_events import parse_grok_stream_line
 from ductor_bot.cli.stream_events import (
     AssistantTextDelta,
+    ModelFallbackEvent,
     ResultEvent,
     StreamEvent,
     SystemInitEvent,
@@ -17,6 +18,7 @@ from ductor_bot.cli.stream_events import (
     ToolUseEvent,
     parse_stream_line,
 )
+from ductor_bot.cli.types import ModelFallback
 
 # -- parse_stream_line --
 
@@ -189,3 +191,33 @@ def test_stream_event_type() -> None:
     e = StreamEvent(type="test")
     assert e.type == "test"
     assert e.subtype is None
+
+
+_FALLBACK_EVENT = {
+    "type": "system",
+    "subtype": "model_refusal_fallback",
+    "trigger": "refusal",
+    "direction": "retry",
+    "original_model": "model-a",
+    "fallback_model": "model-b",
+}
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_parse_model_fallback_event(partial: bool) -> None:
+    events = parse_stream_line(json.dumps(_FALLBACK_EVENT), include_partial_messages=partial)
+    assert events == [
+        ModelFallbackEvent(
+            type="system",
+            subtype="model_refusal_fallback",
+            model_fallback=ModelFallback("model-a", "model-b"),
+        )
+    ]
+
+
+@pytest.mark.parametrize("field", ["original_model", "fallback_model"])
+@pytest.mark.parametrize("value", [None, "", 5, ["model"], {"id": "model"}])
+def test_parse_malformed_model_fallback_event(field: str, value: object) -> None:
+    assert parse_stream_line(json.dumps({**_FALLBACK_EVENT, field: value})) == []
+    missing = {key: item for key, item in _FALLBACK_EVENT.items() if key != field}
+    assert parse_stream_line(json.dumps(missing)) == []

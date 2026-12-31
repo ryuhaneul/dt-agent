@@ -5,6 +5,7 @@
 
 [session]
 exit_after_answer = "_Na dit antwoord is de CLI afgesloten met code {code}. Het verzoek is niet opnieuw uitgevoerd; mogelijk is een deel van het werk nog niet af._"
+model_fallback = "_Door de beveiliging van Claude heeft een ander model dit antwoord voortgezet: {original} → {fallback}_"
 error_header = "**Sessiefout**"
 error_body = """\
 [{model}] Er ging iets mis.

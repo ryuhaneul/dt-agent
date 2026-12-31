@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from ductor_bot.cli.types import ExitAfterAnswer
+from ductor_bot.cli.types import ExitAfterAnswer, ModelFallback
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +63,13 @@ class ResultEvent(StreamEvent):
     num_turns: int | None = None
     stale_killed: bool = False  # the stale cleanup killed the process
     exit_after_answer: ExitAfterAnswer | None = None
+    model_fallback: ModelFallback | None = None
+
+
+class ModelFallbackEvent(StreamEvent):
+    """The CLI retries the turn on another model after a refusal."""
+
+    model_fallback: ModelFallback
 
 
 class ToolUseEvent(StreamEvent):
@@ -137,6 +144,17 @@ def parse_stream_line(line: str, *, include_partial_messages: bool = False) -> l
     return []
 
 
+def parse_model_fallback(data: dict[str, Any]) -> ModelFallback | None:
+    """Read a ``model_refusal_fallback`` system event; ``None`` for anything else."""
+    if data.get("type") != "system" or data.get("subtype") != "model_refusal_fallback":
+        return None
+    original = data.get("original_model")
+    fallback = data.get("fallback_model")
+    if isinstance(original, str) and original and isinstance(fallback, str) and fallback:
+        return ModelFallback(original, fallback)
+    return None
+
+
 def _parse_system_event(data: dict[str, Any]) -> list[StreamEvent]:
     """Route system events by subtype."""
     subtype = data.get("subtype", "")
@@ -169,6 +187,9 @@ def _parse_system_event(data: dict[str, Any]) -> list[StreamEvent]:
                 pre_tokens=meta.get("pre_tokens", 0),
             ),
         ]
+
+    if model_fallback := parse_model_fallback(data):
+        return [ModelFallbackEvent(type="system", subtype=subtype, model_fallback=model_fallback)]
 
     return []
 

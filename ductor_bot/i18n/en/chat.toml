@@ -4,6 +4,7 @@
 
 [session]
 exit_after_answer = "_The CLI exited with code {code} after this answer. The request was not run again; part of the work may be unfinished._"
+model_fallback = "_Claude's safeguards stopped the original model, so another model continued this answer: {original} → {fallback}_"
 error_header = "**Session Error**"
 error_body = """\
 [{model}] An error occurred.

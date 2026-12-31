@@ -37,6 +37,7 @@ from ductor_bot.orchestrator.registry import OrchestratorResult
 from ductor_bot.session import SessionData, SessionKey
 from ductor_bot.text.response_format import (
     exit_after_answer_notice,
+    model_fallback_notice,
     session_error_text,
     show_cli_error,
     timeout_error_text,
@@ -390,9 +391,13 @@ def _shown_response(response: AgentResponse) -> AgentResponse:
 
 
 def _exit_notice(response: AgentResponse) -> str:
-    """Return the notice for an answer whose CLI run then exited non-zero ("" otherwise)."""
-    ea = response.exit_after_answer
-    return "" if ea is None else exit_after_answer_notice(ea.code)
+    """Return the notices that follow a delivered answer ("" when there are none)."""
+    notices = []
+    if (ea := response.exit_after_answer) is not None:
+        notices.append(exit_after_answer_notice(ea.code))
+    if (fb := response.model_fallback) is not None:
+        notices.append(model_fallback_notice(fb.original_model, fb.fallback_model))
+    return "\n\n".join(notices)
 
 
 def _is_invalid_session(response: AgentResponse) -> bool:
@@ -1297,7 +1302,7 @@ async def _named_streaming_turn(  # noqa: PLR0913
             exit_notice=notice,
             full_text=(
                 _full_reply_text(shown.text_before_result, shown.result, tag=tag)
-                if shown.result.strip() and not notice
+                if shown.result.strip() and response.exit_after_answer is None
                 else ""
             ),
         )

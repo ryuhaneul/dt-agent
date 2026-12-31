@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from ductor_bot.cli.types import AgentResponse, ExitAfterAnswer
+from ductor_bot.cli.types import AgentResponse, ExitAfterAnswer, ModelFallback
 from ductor_bot.orchestrator.core import Orchestrator
 from ductor_bot.orchestrator.flows import (
     StreamingCallbacks,
@@ -1358,3 +1358,81 @@ async def test_named_streaming_full_text_file_tag_safety(orch, malformed):
     result = await named_session_streaming(orch, key, ns.name, "Hello")
     assert result.text == f"**[{ns.name} | claude]**\n{text}"
     assert result.full_text == ""
+
+
+_FALLBACK = ModelFallback("model-a", "model-b")
+_FALLBACK_NOTICE = (
+    "_Claude's safeguards stopped the original model, so another model continued this answer: "
+    "model-a → model-b_"
+)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize("exited", [False, True])
+async def test_model_fallback_notice(
+    orch: Orchestrator, streaming: bool, named: bool, exited: bool
+) -> None:
+    key = SessionKey(chat_id=1)
+    response = _mock_response(
+        result="Final.",
+        model_fallback=_FALLBACK,
+        exit_after_answer=ExitAfterAnswer(7, "Final.") if exited else None,
+        text_before_result="" if exited else "Before",
+    )
+    mock = AsyncMock(return_value=response)
+    setattr(orch._cli_service, "execute_streaming" if streaming else "execute", mock)
+    tag = ""
+    if named:
+        ns = orch._named_sessions.create(1, "claude", "opus", "Setup")
+        orch._named_sessions.update_after_response(1, ns.name, "old-session")
+        tag = f"**[{ns.name} | claude]**\n"
+        named_flow = named_session_streaming if streaming else named_session_flow
+        result = await named_flow(orch, key, ns.name, "Hello")
+    else:
+        result = await (normal_streaming if streaming else normal)(orch, key, "Hello")
+    assert result.text == tag + "Final."
+    assert result.exit_notice == (
+        f"{_EXIT_NOTICE}\n\n{_FALLBACK_NOTICE}" if exited else _FALLBACK_NOTICE
+    )
+    # Only the exit notice drops the full reply text; non-streaming named turns never set it.
+    has_full_text = not exited and (streaming or not named)
+    assert result.full_text == (tag + "Before\n\nFinal." if has_full_text else "")
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize("timed_out", [False, True])
+async def test_model_fallback_notice_absent_on_failed_turn(
+    orch: Orchestrator, streaming: bool, named: bool, timed_out: bool
+) -> None:
+    key = SessionKey(chat_id=1)
+    response = _mock_response(
+        result="Diagnostic", is_error=True, timed_out=timed_out, model_fallback=_FALLBACK
+    )
+    mock = AsyncMock(return_value=response)
+    setattr(orch._cli_service, "execute_streaming" if streaming else "execute", mock)
+    orch._process_registry.kill_by_chat_topic = AsyncMock(return_value=0)
+    if named:
+        ns = orch._named_sessions.create(1, "claude", "opus", "Setup")
+        orch._named_sessions.update_after_response(1, ns.name, "old-session")
+        named_flow = named_session_streaming if streaming else named_session_flow
+        result = await named_flow(orch, key, ns.name, "Hello")
+    else:
+        result = await (normal_streaming if streaming else normal)(orch, key, "Hello")
+    assert result.exit_notice == ""
+
+
+@pytest.mark.parametrize(
+    ("answer", "exit_notice"), [("HEARTBEAT_OK", ""), ("Disk is full.", _FALLBACK_NOTICE)]
+)
+async def test_heartbeat_model_fallback_notice(
+    orch: Orchestrator, answer: str, exit_notice: str
+) -> None:
+    orch._config.heartbeat.cooldown_minutes = 0
+    await _establish_session(orch)
+    orch._cli_service.execute = AsyncMock(
+        return_value=_mock_response(result=answer, model_fallback=_FALLBACK)
+    )
+    outcome = await heartbeat_flow(orch, SessionKey(chat_id=1))
+    assert outcome.exit_notice == exit_notice
